@@ -262,9 +262,15 @@ def abrir_banco(caminho=BANCO):
     CREATE TABLE IF NOT EXISTS pdl (quando INTEGER, fila TEXT, tier TEXT, divisao TEXT, pdl INTEGER,
         vitorias INTEGER, derrotas INTEGER);
     """)
-    # bancos de versões anteriores: coluna nova com a curva minuto a minuto
-    if "curva" not in {r[1] for r in db.execute("PRAGMA table_info(linha)")}:
-        db.execute("ALTER TABLE linha ADD COLUMN curva TEXT")
+    # bancos de versões anteriores: colunas novas (curva minuto a minuto; dono = de qual conta sua é a linha)
+    cols = {r[1] for r in db.execute("PRAGMA table_info(linha)")}
+    pdl_cols = {r[1] for r in db.execute("PRAGMA table_info(pdl)")}
+    for tabela, col, tem in (("linha", "curva", cols), ("linha", "dono", cols), ("pdl", "dono", pdl_cols)):
+        if col not in tem:
+            try:
+                db.execute(f"ALTER TABLE {tabela} ADD COLUMN {col} TEXT")
+            except sqlite3.OperationalError:   # outra thread criou a coluna no mesmo instante
+                pass
     return db
 
 
@@ -394,7 +400,7 @@ def salvar_linha(db, m, tl, pat, puuid=None):
                     p.get("totalMinionsKilled", 0) + p.get("neutralMinionsKilled", 0),
                     r["cs10"], r["cs14"], r["ouro10"], r["ouro14"], r["dif10"], r["dif14"], r["mortes14"],
                     r["abates14"], r["t_lend1"], json.dumps(r["itens"]), r["skills"], r["ordem"],
-                    json.dumps(r["curva"]) if r["curva"] else None))
+                    json.dumps(r["curva"]) if r["curva"] else None, puuid))
         n += 1
     return n
 
@@ -411,8 +417,7 @@ def _meu():
 
 def _gravar_meu(d):
     os.makedirs(PASTA, exist_ok=True)
-    with open(MEU, "w", encoding="utf-8") as f:
-        json.dump(d, f)
+    _gravar_json(MEU, d)
 
 
 def riot_id_config():
@@ -421,9 +426,11 @@ def riot_id_config():
 
 
 def salvar_riot_id(riot_id):
-    """Grava o Riot ID; se a conta mudou, o puuid antigo vai embora e o coletor busca o novo."""
+    """Grava o Riot ID; se a conta mudou, o puuid antigo vai embora e o coletor busca o novo. Devolve True se mudou."""
     if riot_id and riot_id != riot_id_config():
         _gravar_meu({"riot_id": riot_id})
+        return True
+    return False
 
 
 def puuid_config():
@@ -433,6 +440,23 @@ def puuid_config():
 
 def salvar_puuid(puuid):
     _gravar_meu(dict(_meu(), puuid=puuid))
+
+
+PEDIDO = os.path.join(PASTA, "sincronizar.txt")
+
+
+def pedir_sincronia():
+    """O app chama quando uma partida sua acaba: o coletor busca ela assim que a Riot liberar."""
+    os.makedirs(PASTA, exist_ok=True)
+    with open(PEDIDO, "w", encoding="utf-8") as f:
+        f.write(str(time.time()))
+
+
+def _quando_pedido():
+    try:
+        return os.path.getmtime(PEDIDO)
+    except OSError:
+        return 0
 
 
 def achar_puuid(riot):
@@ -445,8 +469,8 @@ def achar_puuid(riot):
     from urllib.parse import quote
     nome, tag = rid.rsplit("#", 1)
     d = riot.get(riot.reg, f"/riot/account/v1/accounts/by-riot-id/{quote(nome)}/{quote(tag)}") or {}
-    if d.get("puuid"):
-        salvar_puuid(d["puuid"])
+    if d.get("puuid") and riot_id_config() == rid:   # se trocou de conta no meio, não grava o puuid da anterior
+        _gravar_meu({"riot_id": rid, "puuid": d["puuid"]})
     return d.get("puuid")
 
 
@@ -457,13 +481,14 @@ def sincronizar_meu(riot, db, pat, puuid, n=30, log=print):
         return 0
     for e in riot.get(riot.plat, f"/lol/league/v4/entries/by-puuid/{puuid}") or []:
         if e.get("queueType") in ("RANKED_SOLO_5x5", "RANKED_FLEX_SR"):
-            ult = db.execute("SELECT tier, divisao, pdl, vitorias, derrotas FROM pdl WHERE fila=? ORDER BY quando DESC LIMIT 1",
-                             (e["queueType"],)).fetchone()
+            ult = db.execute("SELECT tier, divisao, pdl, vitorias, derrotas FROM pdl WHERE fila=? AND dono=? "
+                             "ORDER BY quando DESC LIMIT 1", (e["queueType"], puuid)).fetchone()
             novo = (e.get("tier"), e.get("rank"), e.get("leaguePoints"), e.get("wins"), e.get("losses"))
             if ult != novo:
-                db.execute("INSERT INTO pdl VALUES (?,?,?,?,?,?,?)", (int(time.time()), e["queueType"], *novo))
+                db.execute("INSERT INTO pdl (quando, fila, tier, divisao, pdl, vitorias, derrotas, dono) VALUES (?,?,?,?,?,?,?,?)",
+                           (int(time.time()), e["queueType"], *novo, puuid))
                 db.commit()
-    ja = {r[0] for r in db.execute("SELECT partida FROM linha WHERE meu=1")}
+    ja = {r[0] for r in db.execute("SELECT partida FROM linha WHERE meu=1 AND dono=?", (puuid,))}
     novas = 0
     for mid in riot.minhas_partidas(puuid, n):
         if mid in ja:
@@ -652,15 +677,44 @@ def analisar(db, pat, minimo_patch=3000, saida=SAIDA, log=print):
            "gerado_em": time.strftime("%Y-%m-%d %H:%M"),
            "posicoes": {str(k): dict(v) for k, v in posicoes.items()}, "top": saida_top,
            "meu": analisar_meu(db)}
-    with open(saida, "w", encoding="utf-8") as f:
-        json.dump(res, f, ensure_ascii=False)
+    _gravar_json(saida, res)
     log(f"estatisticas.json gerado: {len(partidas)} partidas (patch {', '.join(usar)}), {len(saida_top)} campeões no top.")
     return res
 
 
+def _gravar_json(caminho, dado):
+    """Grava num arquivo ao lado e troca de uma vez: o app nunca lê um arquivo pela metade."""
+    tmp = caminho + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dado, f, ensure_ascii=False)
+    for tentativa in range(20):
+        try:
+            os.replace(tmp, caminho)
+            return
+        except PermissionError:      # no Windows, falha se o app estiver lendo o arquivo nesse instante
+            time.sleep(0.25)
+    with open(caminho, "w", encoding="utf-8") as f:   # último recurso: grava por cima
+        json.dump(dado, f, ensure_ascii=False)
+
+
+def atualizar_meu(db, saida=SAIDA, puuid=None):
+    """Troca só a parte do seu histórico no estatisticas.json, sem refazer a análise toda (leva menos de um segundo).
+    Devolve True se mudou alguma coisa."""
+    try:
+        res = json.load(open(saida, encoding="utf-8"))
+    except Exception:
+        return False             # ainda não tem análise: a primeira já inclui o seu histórico
+    meu = analisar_meu(db, puuid)
+    if res.get("meu") == json.loads(json.dumps(meu)):
+        return False
+    res["meu"] = meu
+    _gravar_json(saida, res)
+    return True
+
+
 _COLS_LINHA = ("partida", "campeao", "meu", "rival", "posicao", "vitoria", "versao", "inicio", "duracao", "fila",
                "k", "d", "a", "cs", "cs10", "cs14", "ouro10", "ouro14", "dif10", "dif14", "mortes14", "abates14",
-               "t_lend1", "itens", "skills", "ordem", "curva")
+               "t_lend1", "itens", "skills", "ordem", "curva", "dono")
 
 
 def _linhas(db, onde, args=()):
@@ -745,11 +799,14 @@ def _analisar_linhas(db, usar, saida_top, itens_info):
         }
 
 
-def analisar_meu(db):
-    """Seu histórico (todas as filas ranqueadas e patches): últimas partidas, winrate por campeão e matchup,
-    vitórias e derrotas por semana e o histórico de PdL."""
-    ls = _linhas(db, "meu=1")
-    if not ls and not db.execute("SELECT 1 FROM pdl LIMIT 1").fetchone():
+def analisar_meu(db, puuid=None):
+    """Seu histórico (todas as filas ranqueadas e patches) da conta logada: últimas partidas, winrate por campeão
+    e matchup, vitórias e derrotas por semana e o histórico de PdL."""
+    puuid = puuid or puuid_config()
+    if not puuid:
+        return None
+    ls = _linhas(db, "meu=1 AND dono=?", (puuid,))
+    if not ls and not db.execute("SELECT 1 FROM pdl WHERE dono=? LIMIT 1", (puuid,)).fetchone():
         return None
     ls.sort(key=lambda d: -d["inicio"])
     camp, vs = {}, {}
@@ -766,7 +823,8 @@ def analisar_meu(db):
             sem = time.strftime("%G-%V", time.localtime(d["inicio"]))
             x = semanas.setdefault(sem, [0, 0]); x[d["vitoria"] == 0] += 1
     pdl = [dict(zip(("quando", "tier", "divisao", "pdl", "vitorias", "derrotas"), r)) for r in db.execute(
-        "SELECT quando, tier, divisao, pdl, vitorias, derrotas FROM pdl WHERE fila='RANKED_SOLO_5x5' ORDER BY quando")]
+        "SELECT quando, tier, divisao, pdl, vitorias, derrotas FROM pdl WHERE fila='RANKED_SOLO_5x5' AND dono=? "
+        "ORDER BY quando", (puuid,))]
     solo = {}
     for d in ls:
         if d["fila"] == 420:
@@ -854,25 +912,42 @@ def _rodar(a):
         for t in ts:
             t.start()
         print(f"Baixando de {', '.join(servs)}.")
-        meu = lambda: a.meu or puuid_config() or riot_id_config()
-        proxima, ultimo_meu = time.time(), meu()
+        conta = lambda: a.meu or riot_id_config() or puuid_config()
+        agora = time.time()
+        ultima_conta, pedido = conta(), _quando_pedido()
+        prox_meu, prox_analise, tentativas = agora, agora, []
         try:
             while continuar() and time.time() < fim and any(t.is_alive() for t in ts):
-                if meu() != ultimo_meu:          # o app acabou de descobrir quem é você: baixa o histórico já
-                    ultimo_meu, proxima = meu(), time.time()
-                if time.time() >= proxima:
+                agora = time.time()
+                if conta() != ultima_conta:      # entrou numa conta (ou trocou de conta): baixa o histórico já
+                    ultima_conta, prox_meu = conta(), agora
+                if _quando_pedido() != pedido:   # uma partida sua acabou: a Riot leva uns minutos pra liberar
+                    pedido = _quando_pedido()
+                    tentativas = [agora + s for s in (20, 60, 120, 240, 420, 600)]
+                if tentativas and agora >= tentativas[0]:
+                    tentativas.pop(0); prox_meu = agora
+                if agora >= prox_meu:
                     try:
                         r = Riot(k, a.servidor)
-                        sincronizar_meu(r, db, pat, a.meu or achar_puuid(r))
+                        p = a.meu or achar_puuid(r)
+                        if sincronizar_meu(r, db, pat, p):
+                            tentativas = []      # a partida chegou
+                        if atualizar_meu(db, puuid=p):
+                            print("Seu histórico atualizado.")
                     except ChaveInvalida:
                         recusada.append(a.servidor); parar.set(); break
                     except Exception as e:
                         print(f"Seu histórico: erro ({e}).")
+                    prox_meu = time.time() + 180
+                if agora >= prox_analise:
                     if a.analisar_a_cada > 0:
-                        analisar(db, pat)   # parcial: o app já usa enquanto a coleta continua
-                        proxima = time.time() + a.analisar_a_cada * 60
+                        try:
+                            analisar(db, pat)   # parcial: o app já usa enquanto a coleta continua
+                        except Exception as e:  # uma análise que falha não pode derrubar a coleta
+                            print(f"Análise: erro ({e}). Tento de novo na próxima.")
+                        prox_analise = time.time() + a.analisar_a_cada * 60
                     else:
-                        proxima = fim + 1
+                        prox_analise = fim + 1
                 parar.wait(2)
         except KeyboardInterrupt:
             print("Interrompido. Gerando estatísticas com o que já foi coletado…")

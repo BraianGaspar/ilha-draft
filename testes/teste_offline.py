@@ -326,6 +326,7 @@ def main():
     r = next(x for x in coletor._linhas(db2, "meu=0 AND campeao=78"))
     assert r["cs10"] == 70 and r["dif10"] == -50 and r["rival"] == 39, r
     assert r["itens"] == [[3004, 400], [3000, 600], [3001, 840]] and r["t_lend1"] == 600 and r["ordem"] == "QEW", r
+    coletor.MEU = os.path.join(tmp, "meu0.json"); coletor.salvar_puuid("EU")
     st2 = coletor.analisar(db2, pat, saida=os.path.join(tmp, "e2.json"), log=lambda *_: None)
     ln = st2["top"]["78"]["linha"]
     assert ln["jogos"] == 12 and ln["ref"]["cs10"] == 70 and ln["ref"]["t_lend1"] == 600, ln
@@ -352,8 +353,24 @@ def main():
     assert bans and bans[0][0] == "Zaahen" and all(b[0] not in motor.POOL and b[0] != "Irelia" for b in bans), bans
     motor.configurar(pat, st2)
     assert [x[0] for x in motor.forca_pool()][0] == "Poppy"
-    db2.execute("INSERT INTO pdl VALUES (?,?,?,?,?,?,?)", (1765000000, "RANKED_SOLO_5x5", "DIAMOND", "II", 40, 50, 45))
+    db2.execute("INSERT INTO pdl (quando, fila, tier, divisao, pdl, vitorias, derrotas, dono) VALUES (?,?,?,?,?,?,?,?)",
+                (1765000000, "RANKED_SOLO_5x5", "DIAMOND", "II", 40, 50, 45, "EU"))
     db2.commit()
+    # outra conta sua: o histórico de uma não mistura com o da outra
+    m = partida(7000, "Ornn", "Darius", True, resto)
+    m["info"]["participants"][0]["puuid"] = "OUTRA"
+    assert coletor.salvar_linha(db2, m, linha_tempo(), pat, "OUTRA") == 1
+    db2.commit()
+    assert coletor.analisar_meu(db2, "OUTRA")["jogos"] == 1 and not coletor.analisar_meu(db2, "OUTRA")["pdl"]
+    assert coletor.analisar_meu(db2)["jogos"] == 4
+    # atualização rápida: só a parte "meu" do estatisticas.json
+    e2 = os.path.join(tmp, "e2.json")
+    assert coletor.atualizar_meu(db2, e2, "OUTRA") and json.load(open(e2, encoding="utf-8"))["meu"]["jogos"] == 1
+    assert not coletor.atualizar_meu(db2, e2, "OUTRA")     # nada mudou: não regrava
+    assert json.load(open(e2, encoding="utf-8"))["top"]["78"]["linha"]["jogos"] == 12
+    coletor.PEDIDO = os.path.join(tmp, "sincronizar.txt")
+    assert coletor._quando_pedido() == 0
+    coletor.pedir_sincronia(); assert coletor._quando_pedido() > 0
     st3 = dict(st2, meu=coletor.analisar_meu(db2))
     motor.configurar(pat, st3)
     pg = motor.progresso()
@@ -363,7 +380,7 @@ def main():
     coletor.MEU = os.path.join(tmp, "meu.json")
     assert coletor.puuid_config() is None
     coletor.salvar_puuid("XYZ"); assert coletor.puuid_config() == "XYZ"
-    coletor.salvar_riot_id("Fulano#BR1")        # conta nova: o puuid antigo some
+    assert coletor.salvar_riot_id("Fulano#BR1")        # conta nova: o puuid antigo some
     assert coletor.riot_id_config() == "Fulano#BR1" and coletor.puuid_config() is None
 
     class FakeConta:
@@ -372,8 +389,18 @@ def main():
             assert cam == "/riot/account/v1/accounts/by-riot-id/Fulano/BR1", cam
             return {"puuid": "API-PUUID"}
     assert coletor.achar_puuid(FakeConta()) == "API-PUUID" and coletor.puuid_config() == "API-PUUID"
-    coletor.salvar_riot_id("Fulano#BR1")        # mesma conta: mantém
+    assert not coletor.salvar_riot_id("Fulano#BR1")    # mesma conta: mantém
     assert coletor.puuid_config() == "API-PUUID"
+
+    class TrocaNoMeio(FakeConta):     # trocou de conta enquanto o coletor buscava o puuid da anterior
+        def get(self, host, cam):
+            coletor.salvar_riot_id("Outro#BR1")
+            return {"puuid": "PUUID-ANTIGO"}
+    coletor.salvar_riot_id("Velho#BR1")
+    coletor.achar_puuid(TrocaNoMeio())
+    assert coletor.riot_id_config() == "Outro#BR1" and coletor.puuid_config() is None
+    # abrir o banco de novo (outra thread, outra versão) não quebra a migração
+    coletor.abrir_banco(os.path.join(tmp, "p2.db")).close()
     import icones
     assert icones.habilidades(None, "Poppy") is None
     # jungle

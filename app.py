@@ -182,6 +182,7 @@ def trabalhador(lcu, fila, parar):
     stats = carregar_stats()
     motor.configurar(pat, stats if pat else None)
     fila.put(("patch", None))
+    conta_t, conta, em_jogo = 0, None, False
     while not parar.is_set():
         if not lcu.conectado or not nomes:
             if not lcu.conectado:
@@ -211,6 +212,16 @@ def trabalhador(lcu, fila, parar):
                 continue
             parar.wait(4)
             continue
+        if not getattr(lcu, "demo", False) and time.time() - conta_t > 30:
+            conta_t = time.time()        # trocou de conta sem fechar o client? o app acompanha
+            try:
+                rid = lcu.meu_riot_id()
+                if rid and conta and rid != conta:
+                    nomes = {}               # conta nova: relê campeões e maestria dela
+                conta = rid or conta
+                fila.put(("riot_id", rid))
+            except Exception:
+                pass
         try:
             s = lcu.sessao()
         except Exception:
@@ -218,7 +229,12 @@ def trabalhador(lcu, fila, parar):
             continue
         if s is None:
             partida = jogo = None
-            if lcu.fase() in FASES_EM_JOGO:
+            agora_em_jogo = lcu.fase() in FASES_EM_JOGO
+            if em_jogo and not agora_em_jogo and not getattr(lcu, "demo", False):
+                coletor.pedir_sincronia()    # a partida acabou: o coletor busca ela pra revisão
+                fila.put(("fim_partida", time.time()))
+            em_jogo = agora_em_jogo
+            if agora_em_jogo:
                 try:
                     partida = ler_partida(lcu.partida(), nomes, lcu.meu_puuid())
                 except Exception:
@@ -328,6 +344,7 @@ class App:
         self.analise = None         # motor.analise_ao_vivo
         self.aba = {"draft": "Pick", "jogo": "Agora"}
         self.rev_idx = 0            # qual partida sua a revisão mostra (0 = a última)
+        self.fim_partida = 0        # quando a última partida acabou (a revisão avisa enquanto ela não chega)
         self.compacto = False       # janela pequena durante a partida
         self._geo_normal = None
         self.notas = ler_notas()
@@ -435,8 +452,11 @@ class App:
                     self.dono, self.maes = dado; mudou = True
                 elif tipo == "riot_id":
                     # o coletor lê daqui para baixar o seu histórico (fica só no seu computador)
-                    if dado:
-                        coletor.salvar_riot_id(dado)
+                    if dado and coletor.salvar_riot_id(dado) and motor.STATS:
+                        motor.STATS["meu"] = None    # outra conta: some o histórico da anterior até chegar o novo
+                        self.rev_idx = 0; mudou = True
+                elif tipo == "fim_partida":
+                    self.fim_partida = dado; self.rev_idx = 0; mudou = True
                 elif tipo == "sessao":
                     if dado != self.sessao:
                         if dado is None:  # o draft (ou a partida) acabou: a próxima começa do zero
@@ -519,7 +539,8 @@ class App:
         assin = (self.estado, self.pronto, json.dumps(self.sessao, sort_keys=True), c, self.rival_forcado,
                  self.mais_motivos, tuple(sorted(self.retorno.items())), motor.fonte_stats(), json.dumps(self.aba),
                  tuple(x["campeao"] for x in (self.res or {}).get("lista", [])), self._assin_vivo(), self.compacto,
-                 self.rev_idx, json.dumps(self.notas, sort_keys=True))
+                 self.rev_idx, json.dumps(self.notas, sort_keys=True), self.fim_partida,
+                 bool((motor.STATS or {}).get("meu")))
         if assin == self._assin and not forcar:
             return
         self._assin = assin
@@ -713,6 +734,12 @@ class App:
         """A sua última partida (setas pras anteriores) comparada com quem joga o mesmo campeão em Diamante+."""
         m = (motor.STATS or {}).get("meu") or {}
         rec = m.get("recentes") or []
+        chegando = (time.time() - self.fim_partida < 900 and
+                    not any(r.get("inicio", 0) + r.get("duracao", 0) > self.fim_partida - 600 for r in rec[:1]))
+        if chegando:
+            s = self._secao("Partida que acabou", topo=26)
+            self._texto(s, "Puxando ela da Riot. Costuma levar de 1 a 5 minutos, a tela muda sozinha.",
+                        COR["mut"]).pack(anchor="w")
         if not rec:
             if coletor.chave_api() and coletor.riot_id_config():
                 s = self._secao("Suas partidas", topo=26)

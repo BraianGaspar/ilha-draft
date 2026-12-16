@@ -161,19 +161,23 @@ class LCU:
         import ao_vivo
         return ao_vivo.ler(pat)
 
+    def _eu(self):
+        """A conta logada, lida de novo a cada 30 s: se você deslogar e entrar em outra, o app acompanha."""
+        if getattr(self, "_eu_t", 0) < time.time() - 30 or getattr(self, "_eu_porta", None) != self.porta:
+            self._eu_cache = self.get("/lol-summoner/v1/current-summoner") or {}
+            self._eu_t, self._eu_porta = time.time(), self.porta
+        return self._eu_cache
+
     def meu_puuid(self):
-        if not getattr(self, "_puuid", None):
-            self._puuid = (self.get("/lol-summoner/v1/current-summoner") or {}).get("puuid")
-        return self._puuid
+        return self._eu().get("puuid")
 
     def meu_riot_id(self):
         """Nome#tag da sua conta. O puuid do client não serve na API pública (cada chave recebe o puuid
         criptografado de um jeito), então o coletor acha o puuid certo pelo Riot ID."""
-        if not getattr(self, "_riot_id", None):
-            eu = self.get("/lol-summoner/v1/current-summoner") or {}
-            if eu.get("gameName") and eu.get("tagLine"):
-                self._riot_id = f"{eu['gameName']}#{eu['tagLine']}"
-        return getattr(self, "_riot_id", None)
+        eu = self._eu()
+        if eu.get("gameName") and eu.get("tagLine"):
+            return f"{eu['gameName']}#{eu['tagLine']}"
+        return None
 
     # ---------------------------------------------------------- escrita (só quando você clica)
     def aplicar_runas(self, nome, primaria, secundaria, perks, substituir=None):
