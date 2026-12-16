@@ -1,0 +1,15 @@
+# chave da API da Riot: NUNCA suba para o GitHub
+chave.txt
+.env
+
+# gerados pelo programa
+cache/
+dados_coletados/
+estatisticas.json
+
+# Python / PyInstaller
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
