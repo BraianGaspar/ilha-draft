@@ -8,6 +8,8 @@ import os
 import re
 import ssl
 import subprocess
+import time
+import uuid
 import urllib.error
 import urllib.request
 
@@ -205,18 +207,41 @@ class LCU:
             raise ErroLCU("só dá para trocar feitiço durante a seleção de campeões")
         self.req("PATCH", "/lol-champ-select/v1/session/my-selection", {"spell1Id": a, "spell2Id": b})
 
+    def exportar_build(self, campeao_id, titulo, blocos):
+        """Grava a build como conjunto de itens do client (aparece na loja do jogo, na aba de itens recomendados).
+        Troca só o conjunto do IlhaDraft desse campeão; os outros conjuntos ficam como estão.
+        blocos: [(nome, [ids de item])]."""
+        eu = self.req("GET", "/lol-summoner/v1/current-summoner") or {}
+        sid = eu.get("summonerId")
+        if not sid:
+            raise ErroLCU("não deu pra ler a sua conta no client")
+        atual = self.req("GET", f"/lol-item-sets/v1/item-sets/{sid}/sets") or {}
+        nossos = lambda x: str(x.get("title", "")).startswith("IlhaDraft") and x.get("associatedChampions") == [campeao_id]
+        conjuntos = [x for x in atual.get("itemSets") or [] if not nossos(x)]
+        conjuntos.append({
+            "title": titulo, "associatedChampions": [campeao_id], "associatedMaps": [11],
+            "blocks": [{"type": nome, "items": [{"id": str(i), "count": 1} for i in ids]} for nome, ids in blocos if ids],
+            "map": "any", "mode": "any", "preferredItemSlots": [], "sortrank": 0, "startedFrom": "blank",
+            "type": "custom", "uid": str(uuid.uuid4())})
+        self.req("PUT", f"/lol-item-sets/v1/item-sets/{sid}/sets",
+                 {"accountId": atual.get("accountId", eu.get("accountId")), "itemSets": conjuntos,
+                  "timestamp": int(time.time() * 1000)})
+
 
 def ler_sessao(s, nomes):
     """Converte a sessão do client em listas de nomes."""
     nome = lambda i: nomes.get(i) if i and i > 0 else None
     eu_cell = s.get("localPlayerCellId")
-    eu, aliados, inimigos, banidos = None, [], [], []
+    eu, aliados, inimigos, banidos, pos_aliados = None, [], [], [], {}
     for p in s.get("myTeam", []):
         cid = p.get("championId") or p.get("championPickIntent")
         if p.get("cellId") == eu_cell:
             eu = p
             continue
-        if nome(cid): aliados.append(nome(cid))
+        if nome(cid):
+            aliados.append(nome(cid))
+            if p.get("assignedPosition"):   # só existe na fila com rotas (o seu time; o deles fica escondido)
+                pos_aliados[nome(cid)] = p["assignedPosition"].upper()
     for p in s.get("theirTeam", []):
         if nome(p.get("championId")): inimigos.append(nome(p["championId"]))
     for grupo in s.get("actions", []):
@@ -234,7 +259,7 @@ def ler_sessao(s, nomes):
         pos = (eu.get("assignedPosition") or "").lower()
         flash_segundo = eu.get("spell2Id") == 4
     return {"aliados": aliados, "inimigos": inimigos, "banidos": list(dict.fromkeys(banidos)),
-            "meu": meu, "posicao": pos, "flash_segundo": flash_segundo}
+            "meu": meu, "posicao": pos, "flash_segundo": flash_segundo, "pos_aliados": pos_aliados}
 
 
 FASES_EM_JOGO = ("GameStart", "InProgress", "Reconnect")

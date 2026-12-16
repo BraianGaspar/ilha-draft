@@ -47,7 +47,9 @@ Detalhes:
 
 - A chave de desenvolvimento **vence a cada 24 horas**, e o botão de regenerar tem captcha. Por isso o programa não regenera a chave sozinho: ele só abre a página e pega o que você copiar.
 - **Para nunca mais renovar:** no portal, vá em *Register Product → Personal API Key*, descreva o projeto (uso pessoal, estatísticas do top para o próprio draft) e envie. Depois de aprovada, a chave não vence. Cole ela no `chave.txt` uma vez.
-- Por causa dos limites da chave de desenvolvimento, o coletor pega **por volta de 2 a 3 mil partidas por hora**. No começo de um patch, rode 2 ou 3 horas. Depois, rodar de vez em quando completa os dados.
+- Os limites da chave valem por servidor, então o IlhaDraft baixa de **BR, KR e EUW ao mesmo tempo** (cerca de três vezes mais partidas por hora). Para escolher outros: `"servidores": "br1,kr"` no `config.json`, ou `python coletor.py --servidores br1,kr,euw1`.
+- Ele também baixa a **linha do tempo** das partidas com um campeão da sua pool no top (e de parte das outras): CS aos 10 e aos 14, mortes antes dos 14, ordem de itens e de habilidades.
+- **Seu histórico:** com o LoL aberto, o IlhaDraft descobre quem é você e baixa as suas últimas 30 ranqueadas. Ele usa isso no matchup ("você: 3V 1D contra Darius") e na revisão pós-jogo.
 - As partidas ficam em `dados_coletados/partidas.db`. Se o patch atual ainda tiver poucas partidas, a análise também usa o patch anterior, e a janela avisa.
 - Para mudar o servidor ou o elo: `python coletor.py --servidor br1 --elo MASTER --minutos 120`.
 
@@ -59,10 +61,12 @@ Detalhes:
 
 Na seleção de campeões a janela tem quatro abas:
 
-- **Pick**: contra quem você vai (se o palpite errar, clique em **trocar**), quem pegar, se a lane é boa ou ruim e por quê, e a winrate real do matchup quando há partidas baixadas. Embaixo, outras opções: clique em uma para ver os detalhes.
-- **Runas**: runas e feitiços, cada um com um botão que coloca no client. As runas vão para uma página `IlhaDraft: <campeão>`. Se todas as suas páginas estiverem em uso, o programa pergunta antes de usar a página selecionada.
-- **Itens**: começo, botas, itens principais, o que mais ganha contra o seu rival e os itens de situação.
-- **Lane**: o plano de lane e um resumo dos dois times (dano, tanque, quem inicia).
+- **Pick**: contra quem você vai (se o palpite errar, clique em **trocar**), quem pegar, se a lane é boa ou ruim e por quê, a winrate real do matchup e o **seu** resultado nele. Embaixo, outras opções: clique em uma para ver os detalhes.
+- **Runas**: runas e feitiços, cada um com um botão que coloca no client, e a ordem de habilidades que mais ganha. As runas vão para uma página `IlhaDraft: <campeão>`. Se todas as suas páginas estiverem em uso, o programa pergunta antes de usar a página selecionada.
+- **Itens**: começo, a ordem de itens que mais ganha, itens principais, botas, o que mais ganha contra o seu rival, o que combina com a build e a runa, e os itens de situação. O botão **Mandar build pro LoL** grava tudo isso como conjunto de itens, que aparece na loja do jogo.
+- **Lane**: o plano de lane, o jungle deles (risco de gank) e o seu, e um resumo dos dois times.
+
+Fora do draft, a janela mostra a **revisão da sua última partida**: CS aos 10 e 14, mortes antes dos 14, quando saiu o primeiro item e o ouro contra o rival, comparados com quem joga o mesmo campeão em Diamante+. Embaixo, o que se repete nos seus últimos 10 jogos.
 
 Durante a partida as abas mudam sozinhas:
 
@@ -112,6 +116,6 @@ CLAUDE.md       contexto do projeto para continuar o desenvolvimento com o Claud
 
 ## Limitações
 
-- O coletor usa a build final de cada partida. A ordem de compra exigiria uma consulta a mais por partida, então o "núcleo" mostra os itens mais frequentes, não a ordem.
+- A ordem de itens e de habilidades e a revisão pós-jogo dependem da linha do tempo, que custa uma consulta a mais por partida. Por isso ela é baixada para todas as partidas da sua pool e só para uma parte das outras.
 - O rival de lane é um palpite até o draft terminar. A Riot não mostra a rota dos inimigos.
 - Notas, dicas e páginas genéricas da base de conhecimento refletem o meta até meados de 2026. Quanto mais partidas coletadas, menos elas pesam.

@@ -16,12 +16,15 @@ import json
 import os
 import random
 import sqlite3
+import statistics
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import dados
 import patch as ddragon
 
 # no .exe (PyInstaller) os arquivos ficam ao lado do executável
@@ -33,6 +36,8 @@ REGIAO = {"br1": "americas", "na1": "americas", "la1": "americas", "la2": "ameri
           "euw1": "europe", "eun1": "europe", "tr1": "europe", "ru": "europe",
           "kr": "asia", "jp1": "asia"}
 FILA_SOLO = 420
+SERVIDORES = "br1,kr,euw1"   # br1 e na1 dividem o mesmo limite (americas); kr e euw1 têm limites próprios
+CONFIG = os.path.join(AQUI, "config.json")
 
 
 class ChaveInvalida(Exception):
@@ -55,39 +60,52 @@ def salvar_chave(k):
 
 # ------------------------------------------------------------------ API
 class Limitador:
-    """Respeita os limites da chave de desenvolvimento: 20 por segundo e 100 a cada 2 minutos."""
+    """Respeita os limites da chave: 20 por segundo e 100 a cada 2 minutos. Os limites da Riot valem por
+    servidor (br1, kr…) e por região (americas, asia…), então existe um limitador para cada host,
+    dividido entre as threads que usam esse host."""
     def __init__(self, janelas=((20, 1), (100, 120))):
         self.janelas = janelas
         self.hist = collections.deque()
+        self.trava = threading.Lock()
 
     def esperar(self):
         while True:
-            agora = time.time()
-            while self.hist and agora - self.hist[0] > max(j for _, j in self.janelas):
-                self.hist.popleft()
-            espera = 0
-            for limite, seg in self.janelas:
-                dentro = [t for t in self.hist if agora - t < seg]
-                if len(dentro) >= limite:
-                    espera = max(espera, seg - (agora - dentro[0]) + 0.05)
-            if espera <= 0:
-                self.hist.append(agora)
-                return
+            with self.trava:
+                agora = time.time()
+                while self.hist and agora - self.hist[0] > max(j for _, j in self.janelas):
+                    self.hist.popleft()
+                espera = 0
+                for limite, seg in self.janelas:
+                    dentro = [t for t in self.hist if agora - t < seg]
+                    if len(dentro) >= limite:
+                        espera = max(espera, seg - (agora - dentro[0]) + 0.05)
+                if espera <= 0:
+                    self.hist.append(agora)
+                    return
             time.sleep(espera)
+
+
+_LIMITES, _TRAVA = {}, threading.Lock()
+
+
+def limitador(host):
+    with _TRAVA:
+        if host not in _LIMITES:
+            _LIMITES[host] = Limitador()
+        return _LIMITES[host]
 
 
 class Riot:
     def __init__(self, chave, plataforma="br1"):
         self.chave, self.plat = chave, plataforma
         self.reg = REGIAO.get(plataforma, "americas")
-        self.lim = Limitador()
 
     def get(self, host, caminho, params=None):
         url = f"https://{host}.api.riotgames.com{caminho}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
         for tentativa in range(5):
-            self.lim.esperar()
+            limitador(host).esperar()
             req = urllib.request.Request(url, headers={"X-Riot-Token": self.chave, **ddragon.CLIENTE})
             try:
                 with urllib.request.urlopen(req, timeout=20) as r:
@@ -132,6 +150,14 @@ class Riot:
 
     def partida(self, mid):
         return self.get(self.reg, f"/lol/match/v5/matches/{mid}")
+
+    def linha_do_tempo(self, mid):
+        """Minuto a minuto da partida: CS, ouro, mortes, compras e habilidades (uma requisição a mais)."""
+        return self.get(self.reg, f"/lol/match/v5/matches/{mid}/timeline")
+
+    def minhas_partidas(self, puuid, n=30):
+        """Últimas ranqueadas do jogador (solo e flex)."""
+        return self.get(self.reg, f"/lol/match/v5/matches/by-puuid/{puuid}/ids", {"type": "ranked", "count": n}) or []
 
 
 # ------------------------------------------------------------------ chave da API
@@ -216,7 +242,7 @@ def pedir_chave_nova(plataforma="br1", espera=300):
 # ------------------------------------------------------------------ banco
 def abrir_banco(caminho=BANCO):
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
-    db = sqlite3.connect(caminho)
+    db = sqlite3.connect(caminho, timeout=60)   # várias threads (um servidor cada) gravam no mesmo banco
     db.executescript("""
     CREATE TABLE IF NOT EXISTS partida (id TEXT PRIMARY KEY, versao TEXT, inicio INTEGER);
     CREATE TABLE IF NOT EXISTS participante (
@@ -224,6 +250,12 @@ def abrir_banco(caminho=BANCO):
         estilo1 INTEGER, estilo2 INTEGER, perks TEXT, itens TEXT, f1 INTEGER, f2 INTEGER);
     CREATE INDEX IF NOT EXISTS ix_part ON participante(partida);
     CREATE TABLE IF NOT EXISTS jogador (puuid TEXT PRIMARY KEY, visto INTEGER);
+    CREATE TABLE IF NOT EXISTS linha (
+        partida TEXT, campeao INTEGER, meu INTEGER, rival INTEGER, posicao TEXT, vitoria INTEGER, versao TEXT,
+        inicio INTEGER, duracao INTEGER, fila INTEGER, k INTEGER, d INTEGER, a INTEGER, cs INTEGER,
+        cs10 INTEGER, cs14 INTEGER, ouro10 INTEGER, ouro14 INTEGER, dif10 INTEGER, dif14 INTEGER,
+        mortes14 INTEGER, abates14 INTEGER, t_lend1 INTEGER, itens TEXT, skills TEXT, ordem TEXT,
+        PRIMARY KEY (partida, campeao, meu));
     """)
     return db
 
@@ -254,6 +286,128 @@ def salvar_partida(db, m):
     return True
 
 
+def ordem_habilidades(seq):
+    """'QWEQQRQ…' -> a ordem em que Q, W e E chegam no máximo (ex.: 'QEW'). None com poucos níveis."""
+    if len(seq) < 9:
+        return None
+    pontos, maximo = collections.Counter(), {}
+    for n, h in enumerate(seq):
+        pontos[h] += 1
+        if h in "QWE" and pontos[h] == 5 and h not in maximo:
+            maximo[h] = n
+    return "".join(sorted("QWE", key=lambda h: (maximo.get(h, 99), -pontos[h])))
+
+
+def _resumo(m, tl, i, rival_i, pat):
+    """Resumo da partida de um participante (índice i) contra o rival de lane (rival_i), pela linha do tempo."""
+    info = m["info"]
+    ps = info["participants"]
+    p = ps[i]
+    pid = p.get("participantId", i + 1)
+    rid = ps[rival_i].get("participantId", rival_i + 1) if rival_i is not None else None
+    frames = ((tl or {}).get("info") or {}).get("frames") or []
+
+    def quadro(minuto, quem):
+        if quem is None or len(frames) <= minuto:
+            return None
+        return (frames[minuto].get("participantFrames") or {}).get(str(quem))
+
+    def cs(q):
+        return (q.get("minionsKilled", 0) + q.get("jungleMinionsKilled", 0)) if q else None
+
+    out = {}
+    for mnt in (10, 14):
+        eu, ele = quadro(mnt, pid), quadro(mnt, rid)
+        out[f"cs{mnt}"] = cs(eu)
+        out[f"ouro{mnt}"] = eu.get("totalGold") if eu else None
+        out[f"dif{mnt}"] = (eu.get("totalGold", 0) - ele.get("totalGold", 0)) if eu and ele else None
+    mortes = abates = 0
+    itens, skills = [], ""
+    itinfo = pat.itens if pat else {}
+    for f in frames:
+        for ev in f.get("events") or []:
+            t = ev.get("type")
+            if t == "CHAMPION_KILL" and ev.get("timestamp", 0) < 14 * 60000:
+                mortes += ev.get("victimId") == pid
+                abates += ev.get("killerId") == pid
+            elif ev.get("participantId") != pid:
+                continue
+            elif t == "ITEM_PURCHASED":
+                x = itinfo.get(ev.get("itemId"))
+                if x and (x["lendario"] or x["bota"]) and ev["itemId"] not in [a for a, _ in itens]:
+                    itens.append([ev["itemId"], ev.get("timestamp", 0) // 1000])
+            elif t == "ITEM_UNDO" and not ev.get("afterId"):
+                ultimo = next((k for k in range(len(itens) - 1, -1, -1) if itens[k][0] == ev.get("beforeId")), None)
+                if ultimo is not None:
+                    itens.pop(ultimo)
+            elif t == "SKILL_LEVEL_UP" and ev.get("levelUpType", "NORMAL") == "NORMAL" and 1 <= ev.get("skillSlot", 0) <= 4:
+                skills += "QWER"[ev["skillSlot"] - 1]
+    if not frames:
+        mortes = abates = None
+    lend1 = next((t for a, t in itens if itinfo[a]["lendario"]), None)
+    out.update(mortes14=mortes, abates14=abates, t_lend1=lend1, itens=itens[:6], skills=skills[:18],
+               ordem=ordem_habilidades(skills[:18]))
+    return out
+
+
+def salvar_linha(db, m, tl, pat, puuid=None):
+    """Guarda o resumo da linha do tempo: dos dois tops (puuid=None) ou só do jogador dono do puuid (meu=1)."""
+    info = (m or {}).get("info") or {}
+    ps = info.get("participants") or []
+    if len(ps) != 10:
+        return 0
+    mid = m["metadata"]["matchId"]
+    if puuid:
+        alvos = [k for k, p in enumerate(ps) if p.get("puuid") == puuid]
+    else:
+        alvos = [k for k, p in enumerate(ps) if p.get("teamPosition") == "TOP"]
+    n = 0
+    for k in alvos:
+        p = ps[k]
+        rv = next((j for j, o in enumerate(ps) if o.get("teamId") != p.get("teamId")
+                   and o.get("teamPosition") == p.get("teamPosition") and p.get("teamPosition")), None)
+        r = _resumo(m, tl, k, rv, pat)
+        db.execute("INSERT OR REPLACE INTO linha VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (mid, p["championId"], int(bool(puuid)), ps[rv]["championId"] if rv is not None else None,
+                    p.get("teamPosition") or "", int(bool(p.get("win"))), ddragon.curto(info.get("gameVersion", "")),
+                    info.get("gameStartTimestamp", 0) // 1000, info.get("gameDuration", 0), info.get("queueId"),
+                    p.get("kills", 0), p.get("deaths", 0), p.get("assists", 0),
+                    p.get("totalMinionsKilled", 0) + p.get("neutralMinionsKilled", 0),
+                    r["cs10"], r["cs14"], r["ouro10"], r["ouro14"], r["dif10"], r["dif14"], r["mortes14"],
+                    r["abates14"], r["t_lend1"], json.dumps(r["itens"]), r["skills"], r["ordem"]))
+        n += 1
+    return n
+
+
+def puuid_config():
+    """O puuid do jogador, que o IlhaDraft grava no config.json quando o client está aberto."""
+    try:
+        return json.load(open(CONFIG, encoding="utf-8")).get("puuid") or None
+    except Exception:
+        return None
+
+
+def sincronizar_meu(riot, db, pat, puuid, n=30, log=print):
+    """Baixa as suas últimas ranqueadas (com a linha do tempo) para o histórico pessoal e a revisão pós-jogo."""
+    if not puuid:
+        return 0
+    ja = {r[0] for r in db.execute("SELECT partida FROM linha WHERE meu=1")}
+    novas = 0
+    for mid in riot.minhas_partidas(puuid, n):
+        if mid in ja:
+            continue
+        m = riot.partida(mid)
+        if not m or ((m.get("info") or {}).get("gameDuration", 0) < 300):
+            continue
+        tl = riot.linha_do_tempo(mid)
+        salvar_partida(db, m)            # se for solo de Diamante+, entra também na base geral
+        novas += salvar_linha(db, m, tl, pat, puuid)
+    db.commit()
+    if novas:
+        log(f"Seu histórico: {novas} partidas novas.")
+    return novas
+
+
 # ------------------------------------------------------------------ coleta
 def processo_vivo(pid):
     """O processo ainda está rodando? (Windows, sem precisar de permissão especial.)"""
@@ -276,12 +430,16 @@ def processo_vivo(pid):
         k32.CloseHandle(h)
 
 
-def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print, continuar=lambda: True):
+def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print, continuar=lambda: True, tl_frac=0.3):
+    """Baixa partidas de Diamante+ de um servidor. Busca a linha do tempo de todas as partidas com
+    um campeão da sua pool no top e de uma parte (tl_frac) das outras."""
     fim = time.time() + minutos * 60
+    pool = {pat.id(c) for c in dados.POOL} if pat else set()
     log("Buscando a lista de jogadores…")
     jogadores = riot.jogadores(elo)
     random.shuffle(jogadores)
-    log(f"{len(jogadores)} jogadores encontrados. Coletando partidas do patch {pat.curto if pat else '?'} por {minutos} min…")
+    quanto = "enquanto o IlhaDraft estiver aberto" if minutos > 10000 else f"por {minutos:.0f} min"
+    log(f"{len(jogadores)} jogadores encontrados. Coletando partidas do patch {pat.curto if pat else '?'} {quanto}…")
     desde = time.time() - dias * 86400
     vistos = {r[0] for r in db.execute("SELECT id FROM partida")}
     novas = 0
@@ -307,6 +465,11 @@ def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print, contin
                 pass
             if salvar_partida(db, m):
                 novas += 1
+                tops = {p.get("championId") for p in m["info"]["participants"] if p.get("teamPosition") == "TOP"}
+                if tops & pool or random.random() < tl_frac:
+                    tl = riot.linha_do_tempo(mid)
+                    if tl:
+                        salvar_linha(db, m, tl, pat)
                 if novas % 25 == 0:
                     db.commit()
                     log(f"  {novas} partidas novas ({len(vistos)} no total)")
@@ -408,13 +571,95 @@ def analisar(db, pat, minimo_patch=3000, saida=SAIDA, log=print):
             "itens_ks": {ks: {i: [x["jogos"], x["vitorias"]] for i, x in d.items() if x["jogos"] >= 3}
                          for ks, d in c["itens_ks"].items()},
         }
+    _analisar_linhas(db, usar, saida_top, itens_info)
     res = {"patch": usar[0], "patches_usados": usar, "partidas": len(partidas),
            "gerado_em": time.strftime("%Y-%m-%d %H:%M"),
-           "posicoes": {str(k): dict(v) for k, v in posicoes.items()}, "top": saida_top}
+           "posicoes": {str(k): dict(v) for k, v in posicoes.items()}, "top": saida_top,
+           "meu": analisar_meu(db)}
     with open(saida, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False)
     log(f"estatisticas.json gerado: {len(partidas)} partidas (patch {', '.join(usar)}), {len(saida_top)} campeões no top.")
     return res
+
+
+_COLS_LINHA = ("partida", "campeao", "meu", "rival", "posicao", "vitoria", "versao", "inicio", "duracao", "fila",
+               "k", "d", "a", "cs", "cs10", "cs14", "ouro10", "ouro14", "dif10", "dif14", "mortes14", "abates14",
+               "t_lend1", "itens", "skills", "ordem")
+
+
+def _linhas(db, onde, args=()):
+    out = []
+    for r in db.execute(f"SELECT {', '.join(_COLS_LINHA)} FROM linha WHERE {onde}", args):
+        d = dict(zip(_COLS_LINHA, r))
+        d["itens"] = json.loads(d["itens"] or "[]")
+        out.append(d)
+    return out
+
+
+def _mediana(v):
+    v = [x for x in v if x is not None]
+    return round(statistics.median(v), 1) if v else None
+
+
+def _media(v):
+    v = [x for x in v if x is not None]
+    return round(sum(v) / len(v), 2) if v else None
+
+
+def _analisar_linhas(db, usar, saida_top, itens_info):
+    """Com a linha do tempo dos tops: primeiro item, ordem dos 3 primeiros, ordem de habilidades e as
+    referências do elo (CS aos 10 e 14, mortes antes dos 14, quando sai o primeiro item)."""
+    q = ",".join("?" * len(usar))
+    por = collections.defaultdict(list)
+    for d in _linhas(db, f"meu=0 AND posicao='TOP' AND versao IN ({q})", usar):
+        por[str(d["campeao"])].append(d)
+    for cid, ls in por.items():
+        if cid not in saida_top:
+            continue
+        prim, seq, hab, prim_vs = {}, {}, {}, {}
+
+        def soma(dic, chave, v, extra=None):
+            x = dic.setdefault(chave, {"jogos": 0, "vitorias": 0, **(extra or {})})
+            x["jogos"] += 1; x["vitorias"] += v
+
+        for d in ls:
+            v = d["vitoria"]
+            lend = [a for a, _ in d["itens"] if (itens_info.get(a) or {}).get("lendario")]
+            if lend:
+                soma(prim, lend[0], v, {"id": lend[0]})
+                if d["rival"]:
+                    x = prim_vs.setdefault(str(d["rival"]), {}).setdefault(str(lend[0]), [0, 0])
+                    x[0] += 1; x[1] += v
+            tres = [a for a, _ in d["itens"]][:3]
+            if len(tres) == 3:
+                soma(seq, ">".join(map(str, tres)), v, {"ids": tres})
+            if d["ordem"]:
+                soma(hab, d["ordem"], v, {"ordem": d["ordem"]})
+        saida_top[cid]["linha"] = {
+            "jogos": len(ls),
+            "primeiro": _top(prim, 5, 2), "seq": _top(seq, 5, 2), "skills": _top(hab, 3, 2),
+            "primeiro_vs": {r: {i: x for i, x in dd.items() if x[0] >= 2} for r, dd in prim_vs.items()},
+            "ref": {"cs10": _mediana(d["cs10"] for d in ls), "cs14": _mediana(d["cs14"] for d in ls),
+                    "mortes14": _media(d["mortes14"] for d in ls), "t_lend1": _mediana(d["t_lend1"] for d in ls),
+                    "jogos": len(ls)},
+        }
+
+
+def analisar_meu(db):
+    """Seu histórico (todas as filas ranqueadas e patches): últimas partidas e winrate por campeão e matchup."""
+    ls = _linhas(db, "meu=1")
+    if not ls:
+        return None
+    ls.sort(key=lambda d: -d["inicio"])
+    camp, vs = {}, {}
+    for d in ls:
+        x = camp.setdefault(str(d["campeao"]), [0, 0]); x[0] += 1; x[1] += d["vitoria"]
+        if d["posicao"] == "TOP" and d["rival"]:
+            y = vs.setdefault(str(d["campeao"]), {}).setdefault(str(d["rival"]), [0, 0]); y[0] += 1; y[1] += d["vitoria"]
+    campos = ("partida", "campeao", "rival", "posicao", "vitoria", "inicio", "duracao", "fila", "k", "d", "a", "cs",
+              "cs10", "cs14", "dif10", "dif14", "mortes14", "t_lend1", "itens", "ordem", "versao")
+    return {"jogos": len(ls), "vitorias": sum(d["vitoria"] for d in ls), "campeoes": camp, "vs": vs,
+            "recentes": [{k: d[k] for k in campos} for d in ls[:20]]}
 
 
 def main():
@@ -422,7 +667,12 @@ def main():
     ap.add_argument("--minutos", type=int, default=60)
     ap.add_argument("--dias", type=int, default=14, help="quantos dias para trás buscar partidas")
     ap.add_argument("--elo", default="DIAMOND", choices=["MASTER", "DIAMOND", "EMERALD"])
-    ap.add_argument("--servidor", default="br1")
+    ap.add_argument("--servidor", default="br1", help="o seu servidor (o da chave e do seu histórico)")
+    ap.add_argument("--servidores", default="", help=f"servidores de onde baixar partidas, separados por vírgula "
+                                                     f"(padrão: o --servidor; o IlhaDraft usa {SERVIDORES})")
+    ap.add_argument("--meu", default="", help="seu puuid (o IlhaDraft grava no config.json sozinho)")
+    ap.add_argument("--linha-do-tempo", type=float, default=0.3, metavar="FRAÇÃO",
+                    help="parte das partidas (fora da sua pool) que também baixa a linha do tempo")
     ap.add_argument("--so-analisar", action="store_true")
     ap.add_argument("--nova-chave", action="store_true", help="abre o portal da Riot para pegar uma chave nova")
     ap.add_argument("--analisar-a-cada", type=int, default=0, metavar="MIN",
@@ -462,29 +712,60 @@ def _rodar(a):
                 print("Chave ausente ou recusada: encerrando.")
                 return
             k = pedir_chave_nova(a.servidor)
-        continuar = (lambda: processo_vivo(a.pai)) if a.pai else (lambda: True)
-        inicio = time.time()
-        while continuar():
-            restante = a.minutos - (time.time() - inicio) / 60
-            if restante <= 0:
-                break
-            fatia = min(restante, a.analisar_a_cada) if a.analisar_a_cada > 0 else restante
-            try:
-                novas = coletar(Riot(k, a.servidor), db, pat, fatia, a.dias, a.elo, continuar=continuar)
-                if a.analisar_a_cada > 0 and restante - fatia > 0.5 and novas:
-                    analisar(db, pat)   # parcial: o app já usa enquanto a coleta continua
-                    continue
-                break
-            except ChaveInvalida:
-                db.commit()
-                if a.sem_portal:
-                    print("A Riot recusou a chave no meio da coleta: encerrando.")
-                    break
-                k = pedir_chave_nova(a.servidor)
-            except KeyboardInterrupt:
-                print("Interrompido. Gerando estatísticas com o que já foi coletado…")
-                db.commit()
-                break
+        vivo = (lambda: processo_vivo(a.pai)) if a.pai else (lambda: True)
+        parar = threading.Event()
+        continuar = lambda: vivo() and not parar.is_set()
+        fim = time.time() + a.minutos * 60
+        recusada = []
+
+        def servidor(plat):
+            """Uma thread por servidor: cada um tem o próprio limite na API da Riot."""
+            dbt = abrir_banco()
+            fala = lambda m: print(f"[{plat}] {m}")
+            while continuar() and time.time() < fim:
+                novas = 1
+                try:
+                    novas = coletar(Riot(k, plat), dbt, pat, (fim - time.time()) / 60, a.dias, a.elo, log=fala,
+                                    continuar=lambda: continuar() and time.time() < fim, tl_frac=a.linha_do_tempo)
+                except ChaveInvalida:
+                    recusada.append(plat); parar.set()
+                except Exception as e:      # erro de rede ou resposta estranha: tenta de novo depois
+                    fala(f"erro: {e}"); parar.wait(30)
+                # todo mundo já visto nas últimas 12 h: espera antes de pedir a lista de novo
+                parar.wait(600 if not novas else 5)
+            dbt.commit(); dbt.close()
+
+        servs = [x.strip() for x in (a.servidores or a.servidor).split(",") if x.strip() in REGIAO]
+        ts = [threading.Thread(target=servidor, args=(x,), daemon=True) for x in servs]
+        for t in ts:
+            t.start()
+        print(f"Baixando de {', '.join(servs)}.")
+        meu = lambda: a.meu or puuid_config()
+        proxima, ultimo_meu = time.time(), meu()
+        try:
+            while continuar() and time.time() < fim and any(t.is_alive() for t in ts):
+                if meu() != ultimo_meu:          # o app acabou de descobrir quem é você: baixa o histórico já
+                    ultimo_meu, proxima = meu(), time.time()
+                if time.time() >= proxima:
+                    try:
+                        sincronizar_meu(Riot(k, a.servidor), db, pat, meu())
+                    except ChaveInvalida:
+                        recusada.append(a.servidor); parar.set(); break
+                    except Exception as e:
+                        print(f"Seu histórico: erro ({e}).")
+                    if a.analisar_a_cada > 0:
+                        analisar(db, pat)   # parcial: o app já usa enquanto a coleta continua
+                        proxima = time.time() + a.analisar_a_cada * 60
+                    else:
+                        proxima = fim + 1
+                parar.wait(2)
+        except KeyboardInterrupt:
+            print("Interrompido. Gerando estatísticas com o que já foi coletado…")
+        parar.set()
+        for t in ts:
+            t.join(timeout=40)
+        if recusada:
+            print("A Riot recusou a chave: encerrando.")
     analisar(db, pat)
 
 

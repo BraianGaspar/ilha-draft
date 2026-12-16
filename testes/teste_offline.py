@@ -289,6 +289,86 @@ def main():
     except lcu.ErroLCU as e:
         assert "8999" in str(e)
 
+    # ---- linha do tempo: CS, ouro, mortes, ordem de itens e de habilidades
+    assert coletor.ordem_habilidades("QWEQQRQEQEREEWWRWW") == "QEW"
+    assert coletor.ordem_habilidades("QWE") is None
+
+    def linha_tempo(morre=False):
+        frames = []
+        for mi in range(16):
+            pf = {str(k + 1): {"minionsKilled": 7 * mi + k, "jungleMinionsKilled": 0, "totalGold": 500 + 400 * mi + 10 * k}
+                  for k in range(10)}
+            frames.append({"timestamp": mi * 60000, "participantFrames": pf, "events": []})
+        ev = frames[10]["events"]
+        for k in range(10):
+            pid = k + 1
+            ev += [{"type": "ITEM_PURCHASED", "participantId": pid, "itemId": 3004, "timestamp": 400000},
+                   {"type": "ITEM_PURCHASED", "participantId": pid, "itemId": 3001, "timestamp": 500000},
+                   {"type": "ITEM_UNDO", "participantId": pid, "beforeId": 3001, "afterId": 0, "timestamp": 501000},
+                   {"type": "ITEM_PURCHASED", "participantId": pid, "itemId": 3000, "timestamp": 600000},
+                   {"type": "ITEM_PURCHASED", "participantId": pid, "itemId": 3001, "timestamp": 840000}]
+            ev += [{"type": "SKILL_LEVEL_UP", "participantId": pid, "skillSlot": "QWER".index(h) + 1,
+                    "levelUpType": "NORMAL", "timestamp": 1000 * n} for n, h in enumerate("QWEQQRQEQEREEWWRWW")]
+        if morre:
+            ev += [{"type": "CHAMPION_KILL", "victimId": 1, "killerId": 6, "timestamp": 300000}] * 2
+        return {"info": {"frames": frames}}
+
+    db2 = coletor.abrir_banco(os.path.join(tmp, "p2.db"))
+    for k in range(12):
+        m = partida(5000 + k, "Poppy", "Irelia", k % 3 != 0, resto)
+        coletor.salvar_partida(db2, m)
+        assert coletor.salvar_linha(db2, m, linha_tempo(morre=k % 3 == 0), pat) == 2
+    for k in range(4):      # suas partidas (puuid EU), de Poppy contra Darius
+        m = partida(6000 + k, "Poppy", "Darius", k != 0, resto)
+        m["info"]["participants"][0]["puuid"] = "EU"
+        assert coletor.salvar_linha(db2, m, linha_tempo(morre=True), pat, "EU") == 1
+    db2.commit()
+    r = next(x for x in coletor._linhas(db2, "meu=0 AND campeao=78"))
+    assert r["cs10"] == 70 and r["dif10"] == -50 and r["rival"] == 39, r
+    assert r["itens"] == [[3004, 400], [3000, 600], [3001, 840]] and r["t_lend1"] == 600 and r["ordem"] == "QEW", r
+    st2 = coletor.analisar(db2, pat, saida=os.path.join(tmp, "e2.json"), log=lambda *_: None)
+    ln = st2["top"]["78"]["linha"]
+    assert ln["jogos"] == 12 and ln["ref"]["cs10"] == 70 and ln["ref"]["t_lend1"] == 600, ln
+    assert st2["meu"]["jogos"] == 4 and st2["meu"]["vs"]["78"]["122"] == [4, 3], st2["meu"]
+    motor.configurar(pat, st2)
+    o = motor.ordem_itens("Poppy", "Irelia")
+    assert o["seq"][0][0] == [3004, 3000, 3001] and o["primeiro"][0][0] == 3000 and o["contra"][0][0] == 3000, o
+    assert motor.habilidades("Poppy")[0][0] == "QEW"
+    assert motor.meu_numeros("Poppy", "Darius")["mu"] == (4, 3)
+    assert "Você nesse matchup: 3 vitórias e 1 derrota." in motor.matchup("Poppy", "Darius")[1]
+    rv_ = motor.revisao(st2["meu"]["recentes"][0])
+    assert any("Morreu 2 vezes" in t for _, t in rv_["linhas"]) and rv_["tabela"][0][0] == "CS aos 10", rv_
+    assert motor.padroes()[0][0] == "ruim" and "14 min" in motor.padroes()[0][1]
+    # jungle
+    assert motor.jungler(["Syndra", "Viego"]) == "Viego"
+    fr = motor.jungle("Poppy", "Lee Sin", "Elise", "Irelia")
+    assert fr[0][0] == "ruim" and fr[0][1].startswith("Jungle deles: Elise") and "Chama ele" in fr[1][1], fr
+    motor.configurar(pat, None)
+    assert motor.revisao({"campeao": 78, "rival": 122, "vitoria": 1, "cs10": 50})["linhas"]   # sem dados do elo
+    assert lcu.ler_sessao({"localPlayerCellId": 0, "myTeam": [{"cellId": 0, "championId": 78},
+                                                              {"cellId": 1, "championId": 64, "assignedPosition": "jungle"}],
+                           "theirTeam": [], "actions": []}, {78: "Poppy", 64: "Lee Sin"})["pos_aliados"] == {"Lee Sin": "JUNGLE"}
+    assert coletor.limitador("br1") is coletor.limitador("br1") and coletor.limitador("br1") is not coletor.limitador("kr")
+
+    # build como conjunto de itens do client: troca só o do IlhaDraft desse campeão
+    class FakeSets(lcu.LCU):
+        def __init__(self):
+            super().__init__(); self.porta = "1"; self.put = None
+        def req(self, metodo, caminho, corpo=None):
+            if caminho == "/lol-summoner/v1/current-summoner":
+                return {"summonerId": 7, "accountId": 70}
+            if metodo == "GET":
+                return {"accountId": 70, "itemSets": [{"title": "Meu set", "associatedChampions": [78]},
+                                                      {"title": "IlhaDraft · Poppy", "associatedChampions": [78]},
+                                                      {"title": "IlhaDraft · Ornn", "associatedChampions": [516]}]}
+            self.put = (metodo, caminho, corpo)
+            return {}
+    fs = FakeSets()
+    fs.exportar_build(78, "IlhaDraft · Poppy vs Irelia", [("Núcleo", [3000, 3001]), ("Vazio", [])])
+    assert fs.put[:2] == ("PUT", "/lol-item-sets/v1/item-sets/7/sets"), fs.put
+    assert [x["title"] for x in fs.put[2]["itemSets"]] == ["Meu set", "IlhaDraft · Ornn", "IlhaDraft · Poppy vs Irelia"]
+    assert fs.put[2]["itemSets"][-1]["blocks"] == [{"type": "Núcleo", "items": [{"id": "3000", "count": 1}, {"id": "3001", "count": 1}]}]
+
     # o coletor em segundo plano para quando o app fecha
     assert coletor.processo_vivo(os.getpid())
     assert not coletor.processo_vivo(4194300)

@@ -286,3 +286,26 @@ COUNTERS = {
     "Nasus": ["Vayne", "Teemo", "Quinn"], "Fiora": ["Kennen", "Quinn", "Poppy"],
     "Kayle": ["Jayce", "Pantheon", "Renekton"], "Gangplank": ["Volibear", "Irelia", "Renekton"],
 }
+
+
+# Jungle: quanto cada um ameaça o top no começo do jogo.
+# 2 = forte cedo, ganka no nível 3 · 1 = ganka mais depois do 6 ou com a lane empurrada · 0 = prefere farmar
+# O texto (opcional) substitui a frase padrão.
+JUNGLE = {
+    "Lee Sin": (2, ""), "Elise": (2, "ganka cedo e com torre fica mais forte ainda; não fica na torre com pouca vida"),
+    "Jarvan IV": (2, ""), "Xin Zhao": (2, ""), "Rek'Sai": (2, "anda por baixo da terra; sem ward você não vê ela chegando"),
+    "Nidalee": (2, "ganka e invade cedo"), "Shaco": (2, "some do mapa, põe caixa no arbusto e ganka no nível 2 ou 3"),
+    "Pantheon": (2, ""), "Rengar": (2, "pula de qualquer arbusto; fica longe do mato do rio sem ward"),
+    "Warwick": (2, "sente sangue: com pouca vida ele vem atrás de você"), "Volibear": (2, ""), "Vi": (2, ""),
+    "Nunu & Willump": (2, "a bola de neve chega de longe; olha o rio"), "Talon": (2, "atravessa parede; ganka por onde não tem ward"),
+    "Qiyana": (2, ""), "Briar": (2, ""), "Kha'Zix": (1, ""), "Sejuani": (1, ""), "Zac": (1, "ganka de muito longe, olha o mato"),
+    "Nocturne": (1, "depois do 6 a ultimate apaga a sua tela e ele vem de qualquer lugar"),
+    "Evelynn": (1, "invisível depois do 6; ward de controle no mato do rio"),
+    "Fiddlesticks": (1, "depois do 6 aparece do mato com a ultimate"), "Viego": (1, ""), "Graves": (1, ""), "Kindred": (1, ""),
+    "Hecarim": (1, "chega rápido no nível 6; não empurra a lane sem ward"), "Amumu": (1, ""), "Rammus": (1, ""),
+    "Diana": (1, ""), "Ekko": (1, ""), "Udyr": (1, ""), "Wukong": (1, ""), "Skarner": (1, ""), "Maokai": (1, ""),
+    "Poppy": (1, ""), "Taliyah": (1, ""), "Kayn": (1, ""), "Naafiri": (1, ""), "Gragas": (1, ""), "Trundle": (1, ""),
+    "Olaf": (1, ""), "Ivern": (0, ""), "Karthus": (0, "não ganka muito, mas a ultimate acaba com você de qualquer lugar"),
+    "Master Yi": (0, ""), "Bel'Veth": (0, ""), "Lillia": (0, ""), "Shyvana": (0, ""), "Zyra": (0, ""),
+    "Dr. Mundo": (0, ""), "Jax": (0, ""), "Mordekaiser": (0, ""), "Nautilus": (1, ""), "Rumble": (0, ""), "Sylas": (1, ""),
+}

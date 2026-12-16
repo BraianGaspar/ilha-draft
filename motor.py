@@ -9,7 +9,7 @@ Duas fontes de informação, misturadas:
 import math
 import re
 
-from dados import CAMPEOES, POOL, NOTAS_POOL, DICAS, COUNTERS
+from dados import CAMPEOES, POOL, NOTAS_POOL, DICAS, COUNTERS, JUNGLE
 
 
 def norm(s):
@@ -249,6 +249,14 @@ def matchup(cand, inimigo):
             h = w * d + (1 - w) * h
             dados = (j, v)
             mot = [f"Em Diamante+ neste patch: {v / j:.0%} de vitória em {j} jogos contra {info(inimigo)['name']}."] + mot
+    pm = meu_numeros(cand, inimigo)["mu"]
+    if pm and pm[0] >= 2:
+        # o seu histórico pesa bastante: 6 jogos seus valem quase tanto quanto o resto junto
+        j, v = pm
+        d = max(-2.0, min(2.0, (_enc(j, v, k=6) - 0.5) * 20))
+        w = j / (j + 8)
+        h = w * d + (1 - w) * h
+        mot = [f"Você nesse matchup: {v} vitória{'s' * (v != 1)} e {j - v} derrota{'s' * (j - v != 1)}."] + mot
     return max(-2.0, min(2.0, h)), mot, dados
 
 
@@ -310,6 +318,12 @@ def recomendar(estado, top_n=8):
         pts = maestria.get(k, 0)
         if pts > 20000:
             fam += min(0.4, math.log10(pts / 20000 + 1) * 0.4)
+        pc = meu_numeros(c)["camp"]
+        if pc and pc[0] >= 5:
+            b = max(-0.4, min(0.4, (_enc(pc[0], pc[1], k=10) - 0.5) * 3))
+            fam += b
+            if abs(b) >= 0.1:
+                mot.append(f"Você ganha {pc[1] / pc[0]:.0%} com ele ({pc[0]} jogos seus).")
         nota = base + extra + min(fam, 0.8)
         res.append({"campeao": ci["name"], "nota": round(nota, 2), "matchup": base, "dados": dados,
                     "rotulo": rotulo(base) if rival else ("Blind seguro" if base else "Sem rival definido"),
@@ -597,7 +611,20 @@ def numeros(campeao, rival=None):
         x = st.get("vs", {}).get(str(_cid(rival)))
         if x and x[0] >= 8:
             mu = tuple(x)
-    return {"geral": geral, "mu": mu}
+    return {"geral": geral, "mu": mu, "meu": meu_numeros(campeao, rival)}
+
+
+def meu_numeros(campeao, rival=None):
+    """Seu histórico: (jogos, vitórias) com o campeão e no matchup. None quando não tem."""
+    m = (STATS or {}).get("meu") or {}
+    cid = _cid(campeao)
+    if not m or not cid:
+        return {"camp": None, "mu": None}
+    camp = m.get("campeoes", {}).get(str(cid))
+    mu = None
+    if rival and _cid(rival):
+        mu = (m.get("vs", {}).get(str(cid)) or {}).get(str(_cid(rival)))
+    return {"camp": tuple(camp) if camp else None, "mu": tuple(mu) if mu else None}
 
 
 def resumo_time(nomes):
@@ -1051,3 +1078,182 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
             barato = min((it[i]["preco"] for i in arv if i not in tenho and it.get(i)), default=falta)
             dica = f"Faltam {max(barato - ouro, 0):.0f} de ouro pra próxima parte."
     return {**base, "item": item, "porque": porque, "agora": agora, "dica_ouro": dica}
+
+
+# ------------------------------------------------------------------ ordem de itens e de habilidades
+def _linha_st(campeao):
+    st = _st(campeao)
+    return (st or {}).get("linha") or {}
+
+
+def ordem_itens(campeao, rival=None):
+    """Pela linha do tempo das partidas: qual o primeiro item, a ordem dos 3 primeiros (com botas) e o primeiro
+    item contra esse rival. Listas de (id ou [ids], jogos, vitórias), já na ordem do que mais ganha."""
+    ln = _linha_st(campeao)
+    if not ln or not PATCH:
+        return None
+    ok = lambda i: i in PATCH.itens
+    chave = lambda x: -_enc(x[1], x[2], k=10)
+    prim = sorted([(x["id"], x["jogos"], x["vitorias"]) for x in ln.get("primeiro", []) if ok(x["id"])], key=chave)
+    seq = sorted([(x["ids"], x["jogos"], x["vitorias"]) for x in ln.get("seq", []) if all(map(ok, x["ids"]))],
+                 key=chave)
+    vs = []
+    eid = _cid(rival) if rival else None
+    if eid:
+        d = ln.get("primeiro_vs", {}).get(str(eid)) or {}
+        vs = sorted([(int(i), j, v) for i, (j, v) in d.items() if ok(int(i))], key=chave)
+    # só mostra sequência com pelo menos 5 jogos (com menos é acaso)
+    return {"jogos": ln.get("jogos", 0), "primeiro": prim[:3], "seq": [x for x in seq if x[1] >= 5][:3], "contra": vs[:3]}
+
+
+def habilidades(campeao):
+    """Ordem de maximizar Q, W e E: [(ordem, jogos, vitórias)], da que mais ganha (com 8+ jogos) para a menos."""
+    ln = _linha_st(campeao)
+    hs = [(x["ordem"], x["jogos"], x["vitorias"]) for x in ln.get("skills", [])]
+    if not hs:
+        return []
+    usadas = [h for h in hs if h[1] >= 8] or hs[:1]
+    return sorted(usadas, key=lambda x: -_enc(x[1], x[2], k=10)) + [h for h in hs if h not in usadas]
+
+
+# ------------------------------------------------------------------ revisão pós-jogo
+def _mmss(seg):
+    return f"{int(seg) // 60}:{int(seg) % 60:02d}"
+
+
+def revisao(jogo):
+    """Uma partida sua comparada com quem joga o mesmo campeão em Diamante+.
+    jogo: item de estatisticas['meu']['recentes']. Retorna {titulo, venceu, linhas: [(tom, texto)], tabela}."""
+    nome = PATCH.nome(jogo["campeao"]) if PATCH else str(jogo["campeao"])
+    rival = PATCH.nome(jogo["rival"]) if PATCH and jogo.get("rival") else None
+    ref = (_linha_st(nome).get("ref") or {}) if (_linha_st(nome).get("ref") or {}).get("jogos", 0) >= 10 else {}
+    linhas, tabela = [], []
+    cs10, r10 = jogo.get("cs10"), ref.get("cs10")
+    if cs10 is not None:
+        tabela.append(("CS aos 10", cs10, r10))
+        if r10 and cs10 < 0.85 * r10:
+            linhas.append(("ruim", f"Farm atrás: {cs10} de CS aos 10. Quem joga de {nome} em Diamante+ faz uns {r10:.0f}. "
+                                   f"Cada 15 de CS é quase um componente de item."))
+        elif r10 and cs10 >= 1.05 * r10:
+            linhas.append(("bom", f"Farm bom: {cs10} de CS aos 10 (o normal é {r10:.0f})."))
+    if jogo.get("cs14") is not None:
+        tabela.append(("CS aos 14", jogo["cs14"], ref.get("cs14")))
+    m14, rm = jogo.get("mortes14"), ref.get("mortes14")
+    if m14 is not None:
+        tabela.append(("Mortes antes dos 14", m14, rm))
+        if m14 >= 2:
+            linhas.append(("ruim", f"Morreu {m14} vezes antes dos 14 min" + (f" (o normal é {rm:.1f})" if rm is not None else "")
+                           + ". Cada morte cedo é ouro e placa pro rival, e o top fica sem você no Arauto."))
+        elif m14 == 0:
+            linhas.append(("bom", "Não morreu antes dos 14 min."))
+    t1, rt = jogo.get("t_lend1"), ref.get("t_lend1")
+    if t1:
+        tabela.append(("Primeiro item", _mmss(t1), _mmss(rt) if rt else None))
+        if rt and t1 > rt + 90:
+            linhas.append(("ruim", f"O primeiro item saiu aos {_mmss(t1)}; o normal é {_mmss(rt)}. "
+                                   f"Farm perdido ou volta à base na hora errada atrasa tudo."))
+        elif rt and t1 < rt - 60:
+            linhas.append(("bom", f"Primeiro item cedo: {_mmss(t1)} (o normal é {_mmss(rt)})."))
+    d14 = jogo.get("dif14")
+    if d14 is not None and rival:
+        tabela.append((f"Ouro contra {rival} aos 14", f"{d14:+d}", None))
+        if d14 <= -800:
+            linhas.append(("ruim", f"Saiu da lane {abs(d14)} de ouro atrás de {rival}."))
+        elif d14 >= 800:
+            linhas.append(("bom", f"Ganhou a lane: {d14} de ouro na frente de {rival} aos 14."))
+    hs = habilidades(nome)
+    if jogo.get("ordem") and hs and hs[0][1] >= 10 and jogo["ordem"] != hs[0][0]:
+        linhas.append(("med", f"Você maximizou {' > '.join(jogo['ordem'])}; o que mais ganha com {nome} é "
+                              f"{' > '.join(hs[0][0])} ({hs[0][2] / hs[0][1]:.0%} em {hs[0][1]} jogos)."))
+    if not ref:
+        linhas.append(("mut", f"Ainda não tem partidas de {nome} suficientes pra comparar com o elo."))
+    return {"titulo": f"{'Vitória' if jogo['vitoria'] else 'Derrota'} de {nome}" + (f" contra {rival}" if rival else ""),
+            "venceu": bool(jogo["vitoria"]), "kda": f"{jogo.get('k', 0)}/{jogo.get('d', 0)}/{jogo.get('a', 0)}",
+            "linhas": linhas, "tabela": tabela, "campeao": nome, "rival": rival}
+
+
+def padroes(n=10):
+    """O que se repete nos seus últimos jogos: mortes cedo, farm, primeiro item e lane. Lista de (tom, texto)."""
+    m = (STATS or {}).get("meu") or {}
+    rec = (m.get("recentes") or [])[:n]
+    if len(rec) < 3:
+        return []
+    out = []
+    com_m = [r for r in rec if r.get("mortes14") is not None]
+    cedo = sum(1 for r in com_m if r["mortes14"] >= 2)
+    if com_m and cedo >= max(2, len(com_m) * 0.4):
+        out.append(("ruim", f"Em {cedo} dos últimos {len(com_m)} jogos você morreu 2 vezes ou mais antes dos 14 min. "
+                            f"É o que mais tá custando jogo."))
+    abaixo = tot = 0
+    for r in rec:
+        nome = PATCH.nome(r["campeao"]) if PATCH else None
+        r10 = ((_linha_st(nome).get("ref") or {}).get("cs10")) if nome else None
+        if r10 and r.get("cs10") is not None:
+            tot += 1
+            abaixo += r["cs10"] < 0.85 * r10
+    if tot >= 3 and abaixo >= tot * 0.5:
+        out.append(("ruim", f"Farm abaixo do elo em {abaixo} de {tot} jogos. Treinar last hit no começo rende mais que qualquer item."))
+    difs = [r["dif14"] for r in rec if r.get("dif14") is not None and r.get("posicao") == "TOP"]
+    if len(difs) >= 3:
+        media = sum(difs) / len(difs)
+        if media <= -400:
+            out.append(("ruim", f"Na média você sai da lane {abs(media):.0f} de ouro atrás. Joga mais seguro e escolhe matchups melhores."))
+        elif media >= 400:
+            out.append(("bom", f"Na média você sai da lane {media:.0f} de ouro na frente. A lane tá boa; o jogo se decide depois."))
+    if not out:
+        out.append(("bom", "Nada se repete de ruim nos últimos jogos."))
+    return out
+
+
+# ------------------------------------------------------------------ jungle
+def jungler(nomes):
+    """Quem joga de jungle entre esses campeões (pela frequência no patch ou pela base)."""
+    melhor, peso = None, 0.0
+    for n in nomes:
+        pos = (STATS or {}).get("posicoes", {}).get(str(_cid(n))) if STATS else None
+        if pos and sum(pos.values()) >= 20:
+            p = pos.get("JUNGLE", 0) / sum(pos.values())
+        else:
+            r = info(n)["roles"]
+            p = 0.9 if r[:1] == ["j"] else 0.4 if "j" in r else 0
+        if p > peso and p >= 0.3:
+            melhor, peso = n, p
+    return melhor
+
+
+def _ameaca_jg(nome):
+    k = norm(nome)
+    for n, v in JUNGLE.items():
+        if norm(n) == k:
+            return v
+    return (1, "")
+
+
+def jungle(meu, aliados_jg=None, inimigo_jg=None, rival=None):
+    """Frases curtas sobre o jungle deles (risco de gank) e o seu (dá pra jogar junto?)."""
+    out = []
+    eu = info(meu) if meu else {"tags": set()}
+    if inimigo_jg:
+        nivel, txt = _ameaca_jg(inimigo_jg)
+        padrao = {2: "forte no começo: pode aparecer no top no nível 3, lá pelos 3:15",
+                  1: "ganka mais depois do 6 ou quando a sua lane tá empurrada",
+                  0: "prefere farmar; no começo o perigo é menor"}[nivel]
+        frase = f"Jungle deles: {inimigo_jg}. {(txt or padrao)[0].upper()}{(txt or padrao)[1:]}."
+        if nivel == 2:
+            frase += " Ward no rio antes dos 3 min e não passa da metade da lane sem ver ele."
+            if "d" not in eu["tags"] and "x" not in eu["tags"]:
+                frase += " Você não tem dash pra fugir."
+        out.append(("ruim" if nivel == 2 else "med" if nivel == 1 else "mut", frase))
+    if aliados_jg:
+        nivel, _ = _ameaca_jg(aliados_jg)
+        controle = bool(eu["tags"] & {"q", "g", "x"})
+        if nivel == 2 and controle:
+            out.append(("bom", f"Seu jungle é {aliados_jg}, forte no começo, e você tem controle pra prender "
+                               f"{rival or 'o rival'} na lane. Chama ele pro top no nível 3."))
+        elif nivel == 2:
+            out.append(("bom", f"Seu jungle é {aliados_jg}, forte no começo. Deixa a lane perto da sua torre que ele ganka fácil."))
+        elif nivel == 0:
+            out.append(("mut", f"Seu jungle é {aliados_jg}, que prefere farmar. Não conta com ajuda cedo; joga pela sua lane."))
+        else:
+            out.append(("mut", f"Seu jungle é {aliados_jg}. Ajuda mais depois do 6."))
+    return out
