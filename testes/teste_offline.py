@@ -134,6 +134,22 @@ def main():
     assert rec2["rival"] == "Darius" and rec2["lista"]
     assert motor.runas("Poppy", "Darius")["fonte"] == "base"
 
+    # captura da chave: detecta a chave copiada, valida e salva
+    import builtins
+    salvo = os.path.join(tmp, "chave.txt")
+    copias = iter(["texto qualquer", "RGAPI-12345678-abcd-abcd-abcd-1234567890ab"])
+    coletor._area_de_transferencia = lambda: next(copias, "RGAPI-12345678-abcd-abcd-abcd-1234567890ab")
+    coletor.chave_valida = lambda k, p="br1": True
+    coletor._abrir_portal = lambda: None
+    coletor.AQUI = tmp
+    coletor.time.sleep = lambda s: None
+    _print = builtins.print; builtins.print = lambda *a, **k: None
+    try:
+        k = coletor.pedir_chave_nova(espera=5)
+    finally:
+        builtins.print = _print
+    assert k.startswith("RGAPI-") and open(salvo).read() == k
+
     print("OK: todos os testes passaram.")
     print("Top 5 contra Irelia (dados simulados):", [(x["campeao"], x["nota"]) for x in rec["lista"][:5]])
     return tmp

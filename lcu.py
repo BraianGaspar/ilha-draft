@@ -137,7 +137,7 @@ class LCU:
         except Exception:
             pass
         paginas = self.get("/lol-perks/v1/pages") or []
-        minha = next((p for p in paginas if str(p.get("name", "")).startswith("Conselheiro") and p.get("isEditable")), None)
+        minha = next((p for p in paginas if str(p.get("name", "")).startswith(("IlhaDraft", "Conselheiro")) and p.get("isEditable")), None)
         if minha:
             corpo["id"] = minha["id"]
             self.req("PUT", f"/lol-perks/v1/pages/{minha['id']}", corpo)

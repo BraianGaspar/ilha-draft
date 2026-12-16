@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Conselheiro Top: lê a seleção de campeões do client e recomenda pick, runas, feitiços e build para o top.
+"""IlhaDraft: lê a seleção de campeões do client e recomenda pick, runas, feitiços e build para o top.
 
 Uso:  python app.py          (conecta no client do LoL)
       python app.py --demo   (simula uma seleção de campeões, sem precisar do client)
@@ -157,7 +157,7 @@ class App:
 
     def _montar(self):
         r = self.r
-        r.title("Conselheiro Top" + (" (demonstração)" if self.demo else ""))
+        r.title("IlhaDraft" + (" (demonstração)" if self.demo else ""))
         r.geometry("1000x680")
         r.minsize(820, 560)
         r.configure(bg=COR["bg"])
@@ -187,7 +187,7 @@ class App:
         r.option_add("*TCombobox*Listbox.foreground", COR["txt"])
 
         top = ttk.Frame(r); top.pack(fill="x", padx=16, pady=(12, 4))
-        ttk.Label(top, text="Conselheiro Top", style="T.TLabel").pack(side="left")
+        ttk.Label(top, text="IlhaDraft", style="T.TLabel").pack(side="left")
         self.v_topo = tk.BooleanVar(value=bool(self.cfg.get("sempre_no_topo", True)))
         ttk.Checkbutton(top, text="Sempre na frente", variable=self.v_topo, command=self._topo).pack(side="right")
         self.l_status = ttk.Label(top, text="Iniciando…", style="M.TLabel"); self.l_status.pack(side="right", padx=16)
@@ -388,7 +388,7 @@ class App:
     def _runas(self):
         if not self.escolhido: return
         c = self.escolhido; rn = motor.runas(c, (self.res or {}).get("rival"))
-        self._em_fundo(lambda: self.lcu.aplicar_runas(f"Conselheiro: {c}", rn["primaryStyleId"], rn["subStyleId"], rn["selectedPerkIds"]),
+        self._em_fundo(lambda: self.lcu.aplicar_runas(f"IlhaDraft: {c}", rn["primaryStyleId"], rn["subStyleId"], rn["selectedPerkIds"]),
                        f"Runas de {c} aplicadas.", "Aplicando runas…")
 
     def _feiticos(self):

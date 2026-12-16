@@ -1,6 +1,6 @@
-# Conselheiro Top
+# IlhaDraft
 
-Assistente de seleção de campeões para a **rota do topo** no League of Legends. Ele roda ao lado do client e, durante o draft, lê o seu time, os inimigos e os bans. Com isso, recomenda:
+Assistente de draft para a **ilha** (rota do topo) no League of Legends. Ele roda ao lado do client e, durante o draft, lê o seu time, os inimigos e os bans. Com isso, recomenda:
 
 - **o melhor pick** entre todos os campeões do patch (os da sua pool aparecem com ★), com nota e motivo;
 - **as runas**, que podem ser importadas para o client com um clique;
@@ -28,13 +28,16 @@ O programa não precisa de nenhuma biblioteca extra, só do Python.
 
 ## Coletar as estatísticas do patch
 
-1. Entre em <https://developer.riotgames.com> com a sua conta da Riot e copie a **Development API Key**.
-2. Renomeie `chave.txt.exemplo` para `chave.txt` e cole só a chave dentro dele.
-3. Abra `coletar.bat` e escolha por quantos minutos coletar.
+1. Abra `coletar.bat` e escolha por quantos minutos coletar.
+2. Se não houver chave, ou se ela tiver vencido, o coletor **abre o portal da Riot no Edge**, onde você já está logado. Marque o captcha, clique em **Regenerate API Key** e depois no botão de copiar. O coletor **detecta a chave copiada**, testa e salva no `chave.txt` sozinho.
+   Se a chave vencer no meio da coleta, o mesmo acontece, e a coleta continua de onde parou.
+
+Também dá para fazer à mão: renomeie `chave.txt.exemplo` para `chave.txt` e cole a chave dentro dele.
 
 Detalhes:
 
-- A chave de desenvolvimento **vence a cada 24 horas**. Antes de coletar, gere outra no site. Se quiser uma chave que não vence, peça uma *Personal API Key* no mesmo site (registro de produto pessoal).
+- A chave de desenvolvimento **vence a cada 24 horas**, e o botão de regenerar tem captcha. Por isso o programa não regenera a chave sozinho: ele só abre a página e pega o que você copiar.
+- **Para nunca mais renovar:** no portal, vá em *Register Product → Personal API Key*, descreva o projeto (uso pessoal, estatísticas do top para o próprio draft) e envie. Depois de aprovada, a chave não vence. Cole ela no `chave.txt` uma vez.
 - Por causa dos limites da chave de desenvolvimento, o coletor pega **por volta de 2 a 3 mil partidas por hora**. No começo de um patch, rode 2 ou 3 horas. Depois, rodar de vez em quando completa os dados.
 - As partidas ficam em `dados_coletados/partidas.db`. Se o patch atual ainda tiver poucas partidas, a análise também usa o patch anterior, e a janela avisa.
 - Para mudar o servidor ou o elo: `python coletor.py --servidor br1 --elo MASTER --minutos 120`.
@@ -49,13 +52,13 @@ Na janela:
 
 - **Rival no top**: o programa adivinha qual inimigo vai para o top pela frequência de cada campeão na rota. Se errar, escolha na lista.
 - O campeão em que você passar o mouse ou travar aparece no painel da direita. Clique em outro da lista ou use **Ver outro** para analisar qualquer campeão.
-- **Importar runas** cria ou atualiza uma página chamada `Conselheiro: <campeão>`. Se o limite de páginas estiver cheio, apague uma antes.
+- **Importar runas** cria ou atualiza uma página chamada `IlhaDraft: <campeão>`. Se o limite de páginas estiver cheio, apague uma antes.
 
 Se não conectar, verifique se o client está aberto. Se o LoL estiver instalado fora de `C:\Riot Games`, coloque o caminho em `config.json` (`"pasta_league"`).
 
 ## Gerar .exe (opcional)
 
-`criar_exe.bat` gera `dist\ConselheiroTop.exe` e `dist\Coletor.exe`. Depois disso não é preciso ter o Python. Deixe o `chave.txt` e o `config.json` na mesma pasta dos executáveis.
+`criar_exe.bat` gera `dist\IlhaDraft.exe` e `dist\IlhaDraft-Coletor.exe`. Depois disso não é preciso ter o Python. Deixe o `chave.txt` e o `config.json` na mesma pasta dos executáveis.
 
 ## Personalizar
 
@@ -87,6 +90,7 @@ patch.py        dados oficiais do patch (Data Dragon)
 coletor.py      coleta de partidas + estatisticas.json
 dados.py        base de conhecimento editável
 testes/         teste offline do fluxo completo (python testes/teste_offline.py)
+CLAUDE.md       contexto do projeto para continuar o desenvolvimento com o Claude
 ```
 
 ## Limitações

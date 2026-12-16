@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Base de conhecimento do Conselheiro Top.
+Base de conhecimento do IlhaDraft.
 Tudo aqui pode ser editado. Serve de apoio quando o patch atual ainda tem poucos jogos de um matchup
 (as estatísticas reais vêm do coletor.py). Campeões que não estão aqui são criados automaticamente
 a partir dos dados do patch.

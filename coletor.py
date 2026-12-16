@@ -35,6 +35,10 @@ REGIAO = {"br1": "americas", "na1": "americas", "la1": "americas", "la2": "ameri
 FILA_SOLO = 420
 
 
+class ChaveInvalida(Exception):
+    pass
+
+
 def chave_api():
     k = os.environ.get("RIOT_API_KEY", "").strip()
     f = os.path.join(AQUI, "chave.txt")
@@ -90,8 +94,7 @@ class Riot:
                     time.sleep(3 * (tentativa + 1))
                     continue
                 if e.code in (401, 403):
-                    raise SystemExit("A chave da API foi recusada (401/403). Gere uma nova em "
-                                     "https://developer.riotgames.com e cole no chave.txt.")
+                    raise ChaveInvalida()
                 if e.code == 404:
                     return None
                 raise
@@ -123,6 +126,85 @@ class Riot:
 
     def partida(self, mid):
         return self.get(self.reg, f"/lol/match/v5/matches/{mid}")
+
+
+# ------------------------------------------------------------------ chave da API
+PORTAL = "https://developer.riotgames.com/"
+_PADRAO_CHAVE = r"RGAPI-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+
+
+def chave_valida(chave, plataforma="br1"):
+    """Testa a chave numa chamada leve (status do servidor)."""
+    req = urllib.request.Request(f"https://{plataforma}.api.riotgames.com/lol/status/v4/platform-data",
+                                 headers={"X-Riot-Token": chave})
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            return True
+    except urllib.error.HTTPError as e:
+        return e.code not in (401, 403)
+    except urllib.error.URLError:
+        return True  # sem internet agora: não dá para saber, segue em frente
+
+
+def _abrir_portal():
+    """Abre o portal da Riot no Microsoft Edge (onde você já está logado); se não der, no navegador padrão."""
+    import webbrowser
+    if os.name == "nt":
+        try:
+            os.startfile("microsoft-edge:" + PORTAL)
+            return
+        except Exception:
+            pass
+    webbrowser.open(PORTAL)
+
+
+def _area_de_transferencia():
+    try:
+        import tkinter
+        t = tkinter.Tk(); t.withdraw()
+        try:
+            return t.clipboard_get()
+        finally:
+            t.destroy()
+    except Exception:
+        return ""
+
+
+def pedir_chave_nova(plataforma="br1", espera=300):
+    """Abre o portal, espera você copiar a chave (Ctrl+C) e salva no chave.txt sozinho."""
+    import re
+    print()
+    print("A chave da API está faltando ou venceu (a de desenvolvimento dura 24 h).")
+    print("Abrindo o portal da Riot no Edge. Lá:")
+    print("  1. Marque o captcha e clique em 'Regenerate API Key' (se a chave estiver vencida).")
+    print("  2. Clique no botão de copiar ao lado da chave.")
+    print("O programa detecta a chave copiada sozinho. Também dá para colar aqui e apertar Enter.\n")
+    _abrir_portal()
+    antes = _area_de_transferencia()
+    fim = time.time() + espera
+    while time.time() < fim:
+        txt = _area_de_transferencia()
+        m = re.search(_PADRAO_CHAVE, txt or "")
+        if m and (txt != antes or chave_valida(m.group(0), plataforma)):
+            k = m.group(0)
+            if chave_valida(k, plataforma):
+                open(os.path.join(AQUI, "chave.txt"), "w", encoding="utf-8").write(k)
+                print("Chave nova detectada, testada e salva no chave.txt.")
+                return k
+            antes = txt
+            print("A chave copiada foi recusada pela Riot. Gere outra e copie de novo.")
+        if os.name == "nt":
+            import msvcrt
+            if msvcrt.kbhit():
+                linha = input().strip()
+                m = re.search(_PADRAO_CHAVE, linha)
+                if m and chave_valida(m.group(0), plataforma):
+                    open(os.path.join(AQUI, "chave.txt"), "w", encoding="utf-8").write(m.group(0))
+                    print("Chave salva no chave.txt.")
+                    return m.group(0)
+                print("Isso não parece uma chave válida (começa com RGAPI-).")
+        time.sleep(1)
+    sys.exit("Tempo esgotado esperando a chave. Rode de novo quando tiver a chave em mãos.")
 
 
 # ------------------------------------------------------------------ banco
@@ -297,19 +379,30 @@ def main():
     ap.add_argument("--elo", default="DIAMOND", choices=["MASTER", "DIAMOND", "EMERALD"])
     ap.add_argument("--servidor", default="br1")
     ap.add_argument("--so-analisar", action="store_true")
+    ap.add_argument("--nova-chave", action="store_true", help="abre o portal da Riot para pegar uma chave nova")
     a = ap.parse_args()
     pat = ddragon.carregar()
     print(f"Patch atual: {pat.versao if pat else 'desconhecido (sem internet?)'}")
     db = abrir_banco()
     if not a.so_analisar:
         k = chave_api()
-        if not k:
-            sys.exit("Falta a chave da API. Crie o arquivo chave.txt com a sua chave de https://developer.riotgames.com")
-        try:
-            coletar(Riot(k, a.servidor), db, pat, a.minutos, a.dias, a.elo)
-        except KeyboardInterrupt:
-            print("Interrompido. Gerando estatísticas com o que já foi coletado…")
-            db.commit()
+        if a.nova_chave or not k or not chave_valida(k, a.servidor):
+            k = pedir_chave_nova(a.servidor)
+        inicio = time.time()
+        while True:
+            restante = a.minutos - (time.time() - inicio) / 60
+            if restante <= 0:
+                break
+            try:
+                coletar(Riot(k, a.servidor), db, pat, restante, a.dias, a.elo)
+                break
+            except ChaveInvalida:
+                db.commit()
+                k = pedir_chave_nova(a.servidor)
+            except KeyboardInterrupt:
+                print("Interrompido. Gerando estatísticas com o que já foi coletado…")
+                db.commit()
+                break
     analisar(db, pat)
 
 
