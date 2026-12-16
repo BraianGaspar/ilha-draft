@@ -66,7 +66,11 @@ Na seleção de campeões a janela tem quatro abas:
 - **Itens**: começo, a ordem de itens que mais ganha, itens principais, botas, o que mais ganha contra o seu rival, o que combina com a build e a runa, e os itens de situação. O botão **Mandar build pro LoL** grava tudo isso como conjunto de itens, que aparece na loja do jogo.
 - **Lane**: o plano de lane, o jungle deles (risco de gank) e o seu, e um resumo dos dois times.
 
-Fora do draft, a janela mostra a **revisão da sua última partida**: CS aos 10 e 14, mortes antes dos 14, quando saiu o primeiro item e o ouro contra o rival, comparados com quem joga o mesmo campeão em Diamante+. Embaixo, o que se repete nos seus últimos 10 jogos.
+Na partida, a janela vira um **quadradinho por cima do jogo** só com o próximo item, o que dá pra comprar e o seu ouro. Clique em **abrir tudo** para ver as abas (dá para desligar na ⚙).
+
+Fora do draft, a janela mostra a **revisão da sua última partida**: CS aos 10 e 14, mortes antes dos 14, quando saiu o primeiro item e o ouro contra o rival, comparados com quem joga o mesmo campeão em Diamante+. Tem os gráficos de CS por minuto (você contra o elo) e de ouro contra o rival, com o minuto em que a lane virou, e um campo para anotar o que você aprendeu contra aquele rival: a anotação aparece no draft na próxima vez contra ele. Embaixo: **Rumo ao Mestre** (PdL, gráfico, vitórias e derrotas por semana e o campeão que mais rende pra você), **a sua pool no patch**, **bans pra próxima** e o que se repete nos seus últimos 10 jogos.
+
+Na aba **Lane**, **Quando trocar** mostra quem é mais forte no nível 2 e 3, no 6 e no primeiro item.
 
 Durante a partida as abas mudam sozinhas:
 

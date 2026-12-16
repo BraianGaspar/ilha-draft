@@ -9,7 +9,7 @@ Duas fontes de informação, misturadas:
 import math
 import re
 
-from dados import CAMPEOES, POOL, NOTAS_POOL, DICAS, COUNTERS, JUNGLE
+from dados import CAMPEOES, POOL, NOTAS_POOL, DICAS, COUNTERS, JUNGLE, PICOS
 
 
 def norm(s):
@@ -1257,3 +1257,153 @@ def jungle(meu, aliados_jg=None, inimigo_jg=None, rival=None):
         else:
             out.append(("mut", f"Seu jungle é {aliados_jg}. Ajuda mais depois do 6."))
     return out
+
+
+# ------------------------------------------------------------------ ban, pool no patch e PdL
+def _pick_top(nome):
+    """Em quantos % das partidas coletadas o campeão aparece no top."""
+    st = _st(nome)
+    return st["jogos"] / (STATS["partidas"] or 1) if st and STATS else 0.0
+
+
+def sugerir_bans(indisponiveis=(), n=3):
+    """Quem banir: [(nome, nota, motivos)]. Junta o seu histórico contra ele, o quanto ele é difícil pra sua pool
+    e o quanto ele está forte e aparece no top no patch. Nunca sugere campeão da sua pool."""
+    fora = {norm(x) for x in indisponiveis} | set(POOL_N)
+    meu_vs = ((STATS or {}).get("meu") or {}).get("vs") or {}
+    contra = {}
+    for por_rival in meu_vs.values():
+        for rid, (j, v) in por_rival.items():
+            x = contra.setdefault(rid, [0, 0]); x[0] += j; x[1] += v
+    res = []
+    for r in dict.fromkeys(TOPS):
+        if norm(r) in fora:
+            continue
+        mot, nota = [], 0.0
+        dif = sum(matchup(c, r)[0] for c in POOL) / len(POOL)
+        nota -= dif / 2
+        if dif <= -0.6:
+            mot.append(f"Difícil pra sua pool (nota média {dif:+.1f}).")
+        elif dif <= -0.25:
+            mot.append("Chato pra maioria da sua pool.")
+        rid = str(_cid(r)) if _cid(r) else None
+        if rid and rid in contra and contra[rid][0] >= 2:
+            j, v = contra[rid]
+            nota += (0.5 - _enc(j, v, k=4)) * 4
+            if j - v > v:
+                mot.append(f"Você perdeu {j - v} de {j} contra ele.")
+        st = _st(r)
+        if st and st["jogos"] >= 30:
+            wr = _enc(st["jogos"], st["vitorias"], k=60)
+            nota += max(-0.5, min(0.5, (wr - 0.5) * 10))
+            if wr >= 0.515:
+                mot.append(f"Tá forte no patch: {st['vitorias'] / st['jogos']:.0%} no top.")
+        pick = _pick_top(r)
+        nota += min(pick * 6, 0.6)
+        if pick >= 0.06:
+            mot.append(f"Aparece muito: top em {pick:.0%} das partidas.")
+        if mot:
+            res.append((info(r)["name"], round(nota, 2), mot))
+    res.sort(key=lambda x: -x[1])
+    return res[:n]
+
+
+def forca_pool():
+    """Como cada campeão da sua pool está no patch: [(nome, jogos, vitórias, % das partidas no top)], do melhor pro pior."""
+    out = []
+    for c in POOL:
+        st = _st(c)
+        if st and st["jogos"]:
+            out.append((c, st["jogos"], st["vitorias"], _pick_top(c)))
+        else:
+            out.append((c, 0, 0, 0.0))
+    return sorted(out, key=lambda x: -(_enc(x[1], x[2], k=30) if x[1] else 0))
+
+
+TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"]
+TIER_PT = {"IRON": "Ferro", "BRONZE": "Bronze", "SILVER": "Prata", "GOLD": "Ouro", "PLATINUM": "Platina",
+           "EMERALD": "Esmeralda", "DIAMOND": "Diamante", "MASTER": "Mestre", "GRANDMASTER": "Grão-Mestre",
+           "CHALLENGER": "Desafiante"}
+DIVS = ["IV", "III", "II", "I"]
+
+
+def pdl_absoluto(tier, div, pdl):
+    """Elo em um número só (100 por divisão), pra desenhar o gráfico e contar o que falta."""
+    if tier not in TIERS:
+        return None
+    t = TIERS.index(tier)
+    if t >= TIERS.index("MASTER"):
+        return TIERS.index("MASTER") * 400 + (pdl or 0)
+    return t * 400 + DIVS.index(div if div in DIVS else "IV") * 100 + (pdl or 0)
+
+
+def elo_de(v):
+    """O contrário de pdl_absoluto: 2640 -> 'Diamante II · 40 PdL'."""
+    if v is None:
+        return ""
+    t = min(int(v // 400), TIERS.index("MASTER"))
+    if t >= TIERS.index("MASTER"):
+        return f"Mestre · {v - t * 400:.0f} PdL"
+    return f"{TIER_PT[TIERS[t]]} {DIVS[int(v % 400 // 100)]} · {v % 100:.0f} PdL"
+
+
+def progresso():
+    """O caminho até o Mestre: elo atual, PdL que faltam, vitórias e derrotas por semana e o campeão que mais rende."""
+    m = (STATS or {}).get("meu") or {}
+    hist = m.get("pdl") or []
+    if not hist:
+        return None
+    ult = hist[-1]
+    atual = pdl_absoluto(ult["tier"], ult["divisao"], ult["pdl"])
+    mestre = TIERS.index("MASTER") * 400
+    faltam = max(mestre - atual, 0) if atual is not None else None
+    melhor = None
+    for cid, (j, v) in (m.get("solo") or {}).items():
+        if j >= 3 and PATCH and PATCH.nome(int(cid)):
+            nota = _enc(j, v, k=6)
+            if melhor is None or nota > melhor[3]:
+                melhor = (PATCH.nome(int(cid)), j, v, nota)
+    nome_elo = TIER_PT.get(ult["tier"], ult["tier"]) + ("" if ult["tier"] in TIERS[7:] else f" {ult['divisao']}")
+    return {"elo": nome_elo, "pdl": ult["pdl"], "faltam": faltam, "vitorias_liquidas": -(-faltam // 22) if faltam else 0,
+            "temporada": (ult["vitorias"], ult["derrotas"]), "semanas": m.get("semanas") or {},
+            "melhor": melhor[:3] if melhor else None,
+            "historico": [(h["quando"], pdl_absoluto(h["tier"], h["divisao"], h["pdl"])) for h in hist],
+            "inicio_diamante": TIERS.index("DIAMOND") * 400, "mestre": mestre}
+
+
+# ------------------------------------------------------------------ picos de força
+FASES = [("Nível 2 e 3", "até uns 4 min", 0, (2, 5)), ("Nível 6", "uns 6 a 8 min", 1, (5, 9)),
+         ("Primeiro item", "uns 10 a 13 min", 2, (9, 13))]
+
+
+def _pico(nome):
+    k = norm(nome)
+    for n, v in PICOS.items():
+        if norm(n) == k:
+            return v
+    t = info(nome)["tags"]
+    return (1 if "l" in t else -1 if "e" in t else 0, 1 if t & {"j", "g"} else 0, 1 if "e" in t else 0, "")
+
+
+def picos(meu, rival):
+    """Quem é mais forte em cada fase da lane. Retorna (fases, dados, notas): fases = [(fase, quando, quem, frase)],
+    quem = "voce", "ele" ou "parelho"; dados = jogos e vitórias do matchup na linha do tempo; notas = frases da base.
+    Com 5+ linhas do tempo do matchup, usa a variação média de ouro em cada janela; senão, a base (PICOS e tags)."""
+    if not meu or not rival:
+        return [], None, []
+    a, b = _pico(meu), _pico(rival)
+    cv = (_linha_st(meu).get("curva_vs") or {}).get(str(_cid(rival))) if _cid(rival) else None
+    out = []
+    for nome, quando, k, (m0, m1) in FASES:
+        quem = "voce" if a[k] > b[k] else "ele" if b[k] > a[k] else "parelho"
+        dado = ""
+        if cv and len(cv["ouro"]) > m1:
+            ganho = cv["ouro"][m1] - cv["ouro"][m0]
+            quem = "voce" if ganho >= 120 else "ele" if ganho <= -120 else "parelho"
+            dado = f" Nos dados, você {'ganha' if ganho >= 0 else 'perde'} {abs(ganho)} de ouro nessa janela."
+        acao = {"voce": "É a sua janela: troca e empurra a wave.",
+                "ele": "Janela dele: segura perto da torre e farma.",
+                "parelho": "Parelho: troca só com a wave a seu favor."}[quem]
+        out.append((nome, quando, quem, acao + dado))
+    notas = [x for x in (a[3] and f"{info(meu)['name']}: {a[3]}.", b[3] and f"{info(rival)['name']}: {b[3]}.") if x]
+    return out, {"jogos": cv["jogos"], "vitorias": cv["vitorias"]} if cv else None, notas

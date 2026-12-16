@@ -166,6 +166,15 @@ class LCU:
             self._puuid = (self.get("/lol-summoner/v1/current-summoner") or {}).get("puuid")
         return self._puuid
 
+    def meu_riot_id(self):
+        """Nome#tag da sua conta. O puuid do client não serve na API pública (cada chave recebe o puuid
+        criptografado de um jeito), então o coletor acha o puuid certo pelo Riot ID."""
+        if not getattr(self, "_riot_id", None):
+            eu = self.get("/lol-summoner/v1/current-summoner") or {}
+            if eu.get("gameName") and eu.get("tagLine"):
+                self._riot_id = f"{eu['gameName']}#{eu['tagLine']}"
+        return getattr(self, "_riot_id", None)
+
     # ---------------------------------------------------------- escrita (só quando você clica)
     def aplicar_runas(self, nome, primaria, secundaria, perks, substituir=None):
         """Cria a página do IlhaDraft (apagando a anterior dele) e deixa ela selecionada.

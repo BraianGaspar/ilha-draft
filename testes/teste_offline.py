@@ -339,6 +339,43 @@ def main():
     rv_ = motor.revisao(st2["meu"]["recentes"][0])
     assert any("Morreu 2 vezes" in t for _, t in rv_["linhas"]) and rv_["tabela"][0][0] == "CS aos 10", rv_
     assert motor.padroes()[0][0] == "ruim" and "14 min" in motor.padroes()[0][1]
+    # curva minuto a minuto, picos de força, ban, pool e PdL
+    assert r["curva"] and len(r["curva"]["cs"]) == 16 and r["curva"]["ouro_rv"][10] == 4550, r["curva"]
+    assert ln["curva"]["cs"][10] == 70 and ln["curva_vs"]["39"]["ouro"][10] == -50, ln.get("curva_vs")
+    fases, dmu, _ = motor.picos("Poppy", "Irelia")
+    assert len(fases) == 3 and dmu["jogos"] == 12 and all(f[2] == "parelho" for f in fases), fases
+    fases, dmu, notas = motor.picos("Darius", "Kayle")
+    assert dmu is None and fases[0][2] == "voce" and fases[2][2] == "parelho" and notas, (fases, notas)
+    assert motor.picos("Cho'Gath", "Jax")[0][2][2] == "ele"
+    motor.configurar(pat, st)
+    bans = motor.sugerir_bans(["Irelia"])
+    assert bans and bans[0][0] == "Zaahen" and all(b[0] not in motor.POOL and b[0] != "Irelia" for b in bans), bans
+    motor.configurar(pat, st2)
+    assert [x[0] for x in motor.forca_pool()][0] == "Poppy"
+    db2.execute("INSERT INTO pdl VALUES (?,?,?,?,?,?,?)", (1765000000, "RANKED_SOLO_5x5", "DIAMOND", "II", 40, 50, 45))
+    db2.commit()
+    st3 = dict(st2, meu=coletor.analisar_meu(db2))
+    motor.configurar(pat, st3)
+    pg = motor.progresso()
+    assert pg["faltam"] == 160 and pg["elo"] == "Diamante II" and pg["vitorias_liquidas"] == 8, pg
+    assert motor.pdl_absoluto("MASTER", "I", 30) == motor.TIERS.index("MASTER") * 400 + 30
+    motor.configurar(pat, st2)
+    coletor.MEU = os.path.join(tmp, "meu.json")
+    assert coletor.puuid_config() is None
+    coletor.salvar_puuid("XYZ"); assert coletor.puuid_config() == "XYZ"
+    coletor.salvar_riot_id("Fulano#BR1")        # conta nova: o puuid antigo some
+    assert coletor.riot_id_config() == "Fulano#BR1" and coletor.puuid_config() is None
+
+    class FakeConta:
+        reg = "americas"
+        def get(self, host, cam):
+            assert cam == "/riot/account/v1/accounts/by-riot-id/Fulano/BR1", cam
+            return {"puuid": "API-PUUID"}
+    assert coletor.achar_puuid(FakeConta()) == "API-PUUID" and coletor.puuid_config() == "API-PUUID"
+    coletor.salvar_riot_id("Fulano#BR1")        # mesma conta: mantém
+    assert coletor.puuid_config() == "API-PUUID"
+    import icones
+    assert icones.habilidades(None, "Poppy") is None
     # jungle
     assert motor.jungler(["Syndra", "Viego"]) == "Viego"
     fr = motor.jungle("Poppy", "Lee Sin", "Elise", "Irelia")

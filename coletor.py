@@ -37,7 +37,6 @@ REGIAO = {"br1": "americas", "na1": "americas", "la1": "americas", "la2": "ameri
           "kr": "asia", "jp1": "asia"}
 FILA_SOLO = 420
 SERVIDORES = "br1,kr,euw1"   # br1 e na1 dividem o mesmo limite (americas); kr e euw1 têm limites próprios
-CONFIG = os.path.join(AQUI, "config.json")
 
 
 class ChaveInvalida(Exception):
@@ -243,6 +242,10 @@ def pedir_chave_nova(plataforma="br1", espera=300):
 def abrir_banco(caminho=BANCO):
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     db = sqlite3.connect(caminho, timeout=60)   # várias threads (um servidor cada) gravam no mesmo banco
+    try:
+        db.execute("PRAGMA journal_mode=WAL")   # ler (a análise) não trava quem está gravando
+    except sqlite3.OperationalError:
+        pass
     db.executescript("""
     CREATE TABLE IF NOT EXISTS partida (id TEXT PRIMARY KEY, versao TEXT, inicio INTEGER);
     CREATE TABLE IF NOT EXISTS participante (
@@ -256,7 +259,12 @@ def abrir_banco(caminho=BANCO):
         cs10 INTEGER, cs14 INTEGER, ouro10 INTEGER, ouro14 INTEGER, dif10 INTEGER, dif14 INTEGER,
         mortes14 INTEGER, abates14 INTEGER, t_lend1 INTEGER, itens TEXT, skills TEXT, ordem TEXT,
         PRIMARY KEY (partida, campeao, meu));
+    CREATE TABLE IF NOT EXISTS pdl (quando INTEGER, fila TEXT, tier TEXT, divisao TEXT, pdl INTEGER,
+        vitorias INTEGER, derrotas INTEGER);
     """)
+    # bancos de versões anteriores: coluna nova com a curva minuto a minuto
+    if "curva" not in {r[1] for r in db.execute("PRAGMA table_info(linha)")}:
+        db.execute("ALTER TABLE linha ADD COLUMN curva TEXT")
     return db
 
 
@@ -315,7 +323,18 @@ def _resumo(m, tl, i, rival_i, pat):
     def cs(q):
         return (q.get("minionsKilled", 0) + q.get("jungleMinionsKilled", 0)) if q else None
 
-    out = {}
+    out = {"curva": None}
+    if frames:
+        # minuto a minuto até os 20: CS, ouro e nível seus e do rival (gráfico da revisão e picos de força)
+        curva = {"cs": [], "ouro": [], "nivel": [], "ouro_rv": [], "nivel_rv": []}
+        for mnt in range(min(len(frames), 21)):
+            eu, ele = quadro(mnt, pid), quadro(mnt, rid)
+            curva["cs"].append(cs(eu) or 0)
+            curva["ouro"].append((eu or {}).get("totalGold", 0))
+            curva["nivel"].append((eu or {}).get("level", 1))
+            curva["ouro_rv"].append(ele.get("totalGold", 0) if ele else None)
+            curva["nivel_rv"].append(ele.get("level", 1) if ele else None)
+        out["curva"] = curva
     for mnt in (10, 14):
         eu, ele = quadro(mnt, pid), quadro(mnt, rid)
         out[f"cs{mnt}"] = cs(eu)
@@ -367,30 +386,83 @@ def salvar_linha(db, m, tl, pat, puuid=None):
         rv = next((j for j, o in enumerate(ps) if o.get("teamId") != p.get("teamId")
                    and o.get("teamPosition") == p.get("teamPosition") and p.get("teamPosition")), None)
         r = _resumo(m, tl, k, rv, pat)
-        db.execute("INSERT OR REPLACE INTO linha VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        db.execute(f"INSERT OR REPLACE INTO linha ({', '.join(_COLS_LINHA)}) VALUES ({','.join('?' * len(_COLS_LINHA))})",
                    (mid, p["championId"], int(bool(puuid)), ps[rv]["championId"] if rv is not None else None,
                     p.get("teamPosition") or "", int(bool(p.get("win"))), ddragon.curto(info.get("gameVersion", "")),
                     info.get("gameStartTimestamp", 0) // 1000, info.get("gameDuration", 0), info.get("queueId"),
                     p.get("kills", 0), p.get("deaths", 0), p.get("assists", 0),
                     p.get("totalMinionsKilled", 0) + p.get("neutralMinionsKilled", 0),
                     r["cs10"], r["cs14"], r["ouro10"], r["ouro14"], r["dif10"], r["dif14"], r["mortes14"],
-                    r["abates14"], r["t_lend1"], json.dumps(r["itens"]), r["skills"], r["ordem"]))
+                    r["abates14"], r["t_lend1"], json.dumps(r["itens"]), r["skills"], r["ordem"],
+                    json.dumps(r["curva"]) if r["curva"] else None))
         n += 1
     return n
 
 
-def puuid_config():
-    """O puuid do jogador, que o IlhaDraft grava no config.json quando o client está aberto."""
+MEU = os.path.join(PASTA, "meu.json")   # fora do git: a sua conta
+
+
+def _meu():
     try:
-        return json.load(open(CONFIG, encoding="utf-8")).get("puuid") or None
+        return json.load(open(MEU, encoding="utf-8")) or {}
     except Exception:
+        return {}
+
+
+def _gravar_meu(d):
+    os.makedirs(PASTA, exist_ok=True)
+    with open(MEU, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+
+
+def riot_id_config():
+    """O seu Riot ID (nome#tag), que o IlhaDraft grava em dados_coletados/meu.json quando o client está aberto."""
+    return _meu().get("riot_id") or None
+
+
+def salvar_riot_id(riot_id):
+    """Grava o Riot ID; se a conta mudou, o puuid antigo vai embora e o coletor busca o novo."""
+    if riot_id and riot_id != riot_id_config():
+        _gravar_meu({"riot_id": riot_id})
+
+
+def puuid_config():
+    """O seu puuid do jeito que a sua chave da API entende (o do client não serve)."""
+    return _meu().get("puuid") or None
+
+
+def salvar_puuid(puuid):
+    _gravar_meu(dict(_meu(), puuid=puuid))
+
+
+def achar_puuid(riot):
+    """Acha o seu puuid pelo Riot ID (account-v1) e guarda. Devolve None se não tem Riot ID ainda."""
+    if puuid_config():
+        return puuid_config()
+    rid = riot_id_config()
+    if not rid or "#" not in rid:
         return None
+    from urllib.parse import quote
+    nome, tag = rid.rsplit("#", 1)
+    d = riot.get(riot.reg, f"/riot/account/v1/accounts/by-riot-id/{quote(nome)}/{quote(tag)}") or {}
+    if d.get("puuid"):
+        salvar_puuid(d["puuid"])
+    return d.get("puuid")
 
 
 def sincronizar_meu(riot, db, pat, puuid, n=30, log=print):
-    """Baixa as suas últimas ranqueadas (com a linha do tempo) para o histórico pessoal e a revisão pós-jogo."""
+    """Baixa as suas últimas ranqueadas (com a linha do tempo) para o histórico pessoal e a revisão pós-jogo,
+    e anota o seu elo e PdL (league-v4) para o progresso até o Mestre."""
     if not puuid:
         return 0
+    for e in riot.get(riot.plat, f"/lol/league/v4/entries/by-puuid/{puuid}") or []:
+        if e.get("queueType") in ("RANKED_SOLO_5x5", "RANKED_FLEX_SR"):
+            ult = db.execute("SELECT tier, divisao, pdl, vitorias, derrotas FROM pdl WHERE fila=? ORDER BY quando DESC LIMIT 1",
+                             (e["queueType"],)).fetchone()
+            novo = (e.get("tier"), e.get("rank"), e.get("leaguePoints"), e.get("wins"), e.get("losses"))
+            if ult != novo:
+                db.execute("INSERT INTO pdl VALUES (?,?,?,?,?,?,?)", (int(time.time()), e["queueType"], *novo))
+                db.commit()
     ja = {r[0] for r in db.execute("SELECT partida FROM linha WHERE meu=1")}
     novas = 0
     for mid in riot.minhas_partidas(puuid, n):
@@ -402,6 +474,7 @@ def sincronizar_meu(riot, db, pat, puuid, n=30, log=print):
         tl = riot.linha_do_tempo(mid)
         salvar_partida(db, m)            # se for solo de Diamante+, entra também na base geral
         novas += salvar_linha(db, m, tl, pat, puuid)
+        db.commit()
     db.commit()
     if novas:
         log(f"Seu histórico: {novas} partidas novas.")
@@ -451,6 +524,7 @@ def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print, contin
             continue
         ids = riot.partidas_de(puuid, desde)
         db.execute("INSERT OR REPLACE INTO jogador VALUES (?,?)", (puuid, int(time.time())))
+        db.commit()   # nunca segura a trava do banco enquanto espera a rede (as outras threads gravam também)
         for mid in ids:
             if time.time() > fim or not continuar():
                 break
@@ -464,12 +538,14 @@ def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print, contin
                 # partida de outro patch: guarda mesmo assim (serve se o patch atual tiver poucos jogos)
                 pass
             if salvar_partida(db, m):
+                db.commit()
                 novas += 1
                 tops = {p.get("championId") for p in m["info"]["participants"] if p.get("teamPosition") == "TOP"}
                 if tops & pool or random.random() < tl_frac:
                     tl = riot.linha_do_tempo(mid)
                     if tl:
                         salvar_linha(db, m, tl, pat)
+                        db.commit()
                 if novas % 25 == 0:
                     db.commit()
                     log(f"  {novas} partidas novas ({len(vistos)} no total)")
@@ -584,7 +660,7 @@ def analisar(db, pat, minimo_patch=3000, saida=SAIDA, log=print):
 
 _COLS_LINHA = ("partida", "campeao", "meu", "rival", "posicao", "vitoria", "versao", "inicio", "duracao", "fila",
                "k", "d", "a", "cs", "cs10", "cs14", "ouro10", "ouro14", "dif10", "dif14", "mortes14", "abates14",
-               "t_lend1", "itens", "skills", "ordem")
+               "t_lend1", "itens", "skills", "ordem", "curva")
 
 
 def _linhas(db, onde, args=()):
@@ -592,6 +668,7 @@ def _linhas(db, onde, args=()):
     for r in db.execute(f"SELECT {', '.join(_COLS_LINHA)} FROM linha WHERE {onde}", args):
         d = dict(zip(_COLS_LINHA, r))
         d["itens"] = json.loads(d["itens"] or "[]")
+        d["curva"] = json.loads(d["curva"]) if d.get("curva") else None
         out.append(d)
     return out
 
@@ -635,8 +712,31 @@ def _analisar_linhas(db, usar, saida_top, itens_info):
                 soma(seq, ">".join(map(str, tres)), v, {"ids": tres})
             if d["ordem"]:
                 soma(hab, d["ordem"], v, {"ordem": d["ordem"]})
+        # curva do elo (mediana por minuto) e, por matchup, a diferença média de ouro e de nível minuto a minuto
+        curvas = [d["curva"] for d in ls if d.get("curva")]
+        ref_curva = None
+        if len(curvas) >= 10:
+            n = min(21, max(len(c["cs"]) for c in curvas))
+            ref_curva = {k: [_mediana(c[k][m] for c in curvas if len(c[k]) > m) for m in range(n)] for k in ("cs", "ouro")}
+        por_rv = collections.defaultdict(list)
+        for d in ls:
+            if d.get("curva") and d["rival"]:
+                por_rv[str(d["rival"])].append(d)
+        curva_vs = {}
+        for r, ds in por_rv.items():
+            if len(ds) < 5:
+                continue
+            dif, niv = [], []
+            for m in range(21):
+                ok = [c["curva"] for c in ds if len(c["curva"]["ouro"]) > m and c["curva"]["ouro_rv"][m] is not None]
+                if len(ok) < 5:
+                    break
+                dif.append(round(sum(c["ouro"][m] - c["ouro_rv"][m] for c in ok) / len(ok)))
+                niv.append(round(sum(c["nivel"][m] - c["nivel_rv"][m] for c in ok) / len(ok), 2))
+            if dif:
+                curva_vs[r] = {"jogos": len(ds), "vitorias": sum(d["vitoria"] for d in ds), "ouro": dif, "nivel": niv}
         saida_top[cid]["linha"] = {
-            "jogos": len(ls),
+            "jogos": len(ls), "curva": ref_curva, "curva_vs": curva_vs,
             "primeiro": _top(prim, 5, 2), "seq": _top(seq, 5, 2), "skills": _top(hab, 3, 2),
             "primeiro_vs": {r: {i: x for i, x in dd.items() if x[0] >= 2} for r, dd in prim_vs.items()},
             "ref": {"cs10": _mediana(d["cs10"] for d in ls), "cs14": _mediana(d["cs14"] for d in ls),
@@ -646,9 +746,10 @@ def _analisar_linhas(db, usar, saida_top, itens_info):
 
 
 def analisar_meu(db):
-    """Seu histórico (todas as filas ranqueadas e patches): últimas partidas e winrate por campeão e matchup."""
+    """Seu histórico (todas as filas ranqueadas e patches): últimas partidas, winrate por campeão e matchup,
+    vitórias e derrotas por semana e o histórico de PdL."""
     ls = _linhas(db, "meu=1")
-    if not ls:
+    if not ls and not db.execute("SELECT 1 FROM pdl LIMIT 1").fetchone():
         return None
     ls.sort(key=lambda d: -d["inicio"])
     camp, vs = {}, {}
@@ -657,8 +758,21 @@ def analisar_meu(db):
         if d["posicao"] == "TOP" and d["rival"]:
             y = vs.setdefault(str(d["campeao"]), {}).setdefault(str(d["rival"]), [0, 0]); y[0] += 1; y[1] += d["vitoria"]
     campos = ("partida", "campeao", "rival", "posicao", "vitoria", "inicio", "duracao", "fila", "k", "d", "a", "cs",
-              "cs10", "cs14", "dif10", "dif14", "mortes14", "t_lend1", "itens", "ordem", "versao")
-    return {"jogos": len(ls), "vitorias": sum(d["vitoria"] for d in ls), "campeoes": camp, "vs": vs,
+              "cs10", "cs14", "dif10", "dif14", "mortes14", "t_lend1", "itens", "ordem", "versao", "curva", "skills")
+    # vitórias e derrotas por semana na solo/duo e o caminho do PdL
+    semanas = {}
+    for d in ls:
+        if d["fila"] == 420:
+            sem = time.strftime("%G-%V", time.localtime(d["inicio"]))
+            x = semanas.setdefault(sem, [0, 0]); x[d["vitoria"] == 0] += 1
+    pdl = [dict(zip(("quando", "tier", "divisao", "pdl", "vitorias", "derrotas"), r)) for r in db.execute(
+        "SELECT quando, tier, divisao, pdl, vitorias, derrotas FROM pdl WHERE fila='RANKED_SOLO_5x5' ORDER BY quando")]
+    solo = {}
+    for d in ls:
+        if d["fila"] == 420:
+            x = solo.setdefault(str(d["campeao"]), [0, 0]); x[0] += 1; x[1] += d["vitoria"]
+    return {"jogos": len(ls), "vitorias": sum(d["vitoria"] for d in ls), "campeoes": camp, "vs": vs, "solo": solo,
+            "semanas": dict(sorted(semanas.items())[-8:]), "pdl": pdl[-60:],
             "recentes": [{k: d[k] for k in campos} for d in ls[:20]]}
 
 
@@ -670,7 +784,7 @@ def main():
     ap.add_argument("--servidor", default="br1", help="o seu servidor (o da chave e do seu histórico)")
     ap.add_argument("--servidores", default="", help=f"servidores de onde baixar partidas, separados por vírgula "
                                                      f"(padrão: o --servidor; o IlhaDraft usa {SERVIDORES})")
-    ap.add_argument("--meu", default="", help="seu puuid (o IlhaDraft grava no config.json sozinho)")
+    ap.add_argument("--meu", default="", help="seu puuid da API (o IlhaDraft grava o seu Riot ID em dados_coletados/meu.json e o puuid é achado sozinho)")
     ap.add_argument("--linha-do-tempo", type=float, default=0.3, metavar="FRAÇÃO",
                     help="parte das partidas (fora da sua pool) que também baixa a linha do tempo")
     ap.add_argument("--so-analisar", action="store_true")
@@ -740,7 +854,7 @@ def _rodar(a):
         for t in ts:
             t.start()
         print(f"Baixando de {', '.join(servs)}.")
-        meu = lambda: a.meu or puuid_config()
+        meu = lambda: a.meu or puuid_config() or riot_id_config()
         proxima, ultimo_meu = time.time(), meu()
         try:
             while continuar() and time.time() < fim and any(t.is_alive() for t in ts):
@@ -748,7 +862,8 @@ def _rodar(a):
                     ultimo_meu, proxima = meu(), time.time()
                 if time.time() >= proxima:
                     try:
-                        sincronizar_meu(Riot(k, a.servidor), db, pat, meu())
+                        r = Riot(k, a.servidor)
+                        sincronizar_meu(r, db, pat, a.meu or achar_puuid(r))
                     except ChaveInvalida:
                         recusada.append(a.servidor); parar.set(); break
                     except Exception as e:

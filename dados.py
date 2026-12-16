@@ -309,3 +309,30 @@ JUNGLE = {
     "Master Yi": (0, ""), "Bel'Veth": (0, ""), "Lillia": (0, ""), "Shyvana": (0, ""), "Zyra": (0, ""),
     "Dr. Mundo": (0, ""), "Jax": (0, ""), "Mordekaiser": (0, ""), "Nautilus": (1, ""), "Rumble": (0, ""), "Sylas": (1, ""),
 }
+
+
+# Picos de força: quanto o campeão é forte em cada fase da lane, de -1 (fraco) a +1 (forte):
+# (nível 2-3, nível 6, primeiro item) e uma frase opcional. Quem não está aqui usa as tags de CAMPEOES
+# (l = forte cedo, e = escala, j/g = ultimate que decide luta). Com partidas coletadas, os dados mandam.
+PICOS = {
+    "Poppy": (0, 1, 0, "a ultimate tira o rival da luta; no 6 dá pra forçar troca com o jungle"),
+    "Ornn": (-1, 1, 1, "fraco pra matar cedo; fica forte com itens e com a ultimate"),
+    "Volibear": (1, 1, 0, "nível 2 e 3 fortes com o Q e o W; no 6 mergulha torre"),
+    "Cho'Gath": (-1, 1, 0, "fraco no começo; o 6 com o Banquete muda a troca"),
+    "Darius": (1, 1, 1, "fortíssimo do 1 ao 3 com a passiva; no 6 executa"),
+    "Garen": (0, 1, 0, "no 6 a ultimate executa com pouca vida"),
+    "Irelia": (0, 1, 1, "fica forte com a passiva cheia e com o primeiro item"),
+    "Fiora": (0, 1, 1, "no 6 a ultimate cura e ganha a troca longa"),
+    "Jax": (-1, 0, 1, "fraco cedo; com o primeiro item fica muito forte"),
+    "Renekton": (1, 1, 0, "forte cedo; cai depois do meio do jogo"),
+    "Sett": (1, 0, 0, ""), "Mordekaiser": (0, 1, 1, "no 6 te prende sozinho com ele"),
+    "Camille": (0, 1, 1, "Força da Trindade é o pico dela"), "Kayle": (-1, 1, 1, "no 6 ela vira ranged; antes disso é fraca"),
+    "Nasus": (-1, 1, 1, "fraco cedo; escala com os acúmulos do Q"), "Malphite": (-1, 1, 0, ""), "Sion": (-1, 0, 0, ""),
+    "K'Sante": (0, 1, 0, ""), "Aatrox": (1, 1, 0, ""), "Riven": (1, 1, 0, "forte cedo com o combo e a Ignição"),
+    "Teemo": (1, 0, 1, ""), "Gnar": (0, 1, 0, "quando a barra enche vira Mega Gnar"), "Yorick": (0, 1, 1, ""),
+    "Gwen": (-1, 1, 1, ""), "Olaf": (1, 1, 0, ""), "Kennen": (0, 1, 0, ""), "Jayce": (1, 0, 1, ""),
+    "Pantheon": (1, 0, -1, "forte cedo e cai com o tempo"), "Urgot": (0, 1, 0, ""), "Shen": (0, 1, 0, "no 6 a ultimate é global"),
+    "Tryndamere": (0, 1, 1, ""), "Rumble": (0, 1, 0, ""), "Gragas": (0, 1, 0, ""), "Ambessa": (1, 1, 0, ""),
+    "Trundle": (1, 1, 0, ""), "Vladimir": (-1, 1, 1, ""), "Quinn": (1, 0, 0, ""), "Vayne": (-1, 0, 1, ""),
+    "Wukong": (1, 1, 0, ""), "Dr. Mundo": (-1, 1, 1, ""), "Illaoi": (0, 1, 0, "no 6 a ultimate cria tentáculos: não luta perto deles"),
+}

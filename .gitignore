@@ -13,3 +13,8 @@ __pycache__/
 build/
 dist/
 *.spec
+# Added by code-review-graph
+.code-review-graph/
+
+# suas anotações por rival (pessoais)
+anotacoes.json

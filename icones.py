@@ -4,6 +4,7 @@
 Este módulo não usa Tkinter: só monta caminhos e baixa arquivos. A janela cria as imagens a partir do caminho.
 Sem internet, `caminho()` devolve None e a janela mostra a inicial do nome no lugar da imagem.
 """
+import json
 import os
 import threading
 import urllib.request
@@ -28,6 +29,8 @@ def url(pat, tipo, chave):
         return f"{base}/{pat.versao}/img/item/{chave}.png"
     if tipo == "feitico" and chave in FEITICOS:
         return f"{base}/{pat.versao}/img/spell/{FEITICOS[chave]}.png"
+    if tipo == "habilidade":
+        return f"{base}/{pat.versao}/img/spell/{chave}.png"
     if tipo == "runa" and chave in getattr(pat, "icone_runa", {}):
         return f"{base}/img/{pat.icone_runa[chave]}"
     return None
@@ -51,6 +54,11 @@ def caminho(pat, tipo, chave, ao_baixar=None):
             return None
         _baixando.add(f)
 
+    _baixar_em_fundo(u, f, ao_baixar)
+    return None
+
+
+def _baixar_em_fundo(u, f, ao_baixar=None):
     def baixar():
         try:
             with urllib.request.urlopen(urllib.request.Request(u, headers=ddragon.CLIENTE), timeout=15) as r:
@@ -70,6 +78,27 @@ def caminho(pat, tipo, chave, ao_baixar=None):
                 _baixando.discard(f)
 
     threading.Thread(target=baixar, daemon=True).start()
+
+
+def habilidades(pat, nome, ao_baixar=None):
+    """Q, W, E e R do campeão: [{tecla, nome, img}] (img é a chave do ícone, tipo 'habilidade').
+    Vem do arquivo do campeão no Data Dragon; na primeira vez baixa em segundo plano e devolve None."""
+    alias = alias_campeao(pat, nome)
+    if not alias:
+        return None
+    f = os.path.join(ddragon.CACHE, pat.versao, "pt_BR", f"campeao_{alias}.json")
+    if os.path.isfile(f):
+        try:
+            d = json.load(open(f, encoding="utf-8"))["data"][alias]
+            return [{"tecla": "QWER"[i], "nome": sp.get("name", ""), "img": sp["image"]["full"].rsplit(".", 1)[0]}
+                    for i, sp in enumerate(d.get("spells", [])[:4])]
+        except Exception:
+            return None
+    with _trava:
+        if f in _baixando or f in _falhou:
+            return None
+        _baixando.add(f)
+    _baixar_em_fundo(f"{ddragon.DDRAGON}/cdn/{pat.versao}/data/pt_BR/champion/{alias}.json", f, ao_baixar)
     return None
 
 
