@@ -7,15 +7,19 @@ Uso:  python app.py          (conecta no client do LoL)
 import json
 import os
 import queue
+import re
+import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
+import coletor
+import icones
 import motor
 import patch as ddragon
-from lcu import LCU, ler_sessao
+from lcu import FASES_EM_JOGO, LCU, PaginasCheias, ler_partida, ler_sessao
 
 # no .exe (PyInstaller) os arquivos ficam ao lado do executável
 AQUI = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
@@ -23,8 +27,19 @@ CONFIG = os.path.join(AQUI, "config.json")
 ESTATS = os.path.join(AQUI, "estatisticas.json")
 NOME_POS = {"top": "top", "jungle": "selva", "middle": "meio", "bottom": "atirador", "utility": "suporte"}
 
-COR = {"bg": "#14161b", "card": "#1d2027", "linha": "#2d323c", "txt": "#eceef2", "mut": "#9aa1ad",
-       "acc": "#4fd1ff", "bom": "#5fd68a", "med": "#e7c14a", "ruim": "#ff7a6b"}
+COR = {"bg": "#101216", "sup": "#191c22", "sup2": "#23272f", "linha": "#262a32", "txt": "#eceae4",
+       "mut": "#8b8f98", "ouro": "#d6b46a", "link": "#9fb4d8",
+       "bom": "#5bd68b", "med": "#e8c15a", "ruim": "#f07167", "ap": "#8fa3ff", "ad": "#f2a15f"}
+F, FB, FX = "Segoe UI", "Segoe UI Semibold", "Segoe UI Black"
+
+STATUS = {"carregando": ("carregando", COR["mut"]),
+          "procurando": ("procurando o LoL", COR["med"]),
+          "conectado": ("LoL aberto", COR["bom"]),
+          "draft": ("na seleção", COR["bom"]),
+          "partida": ("em partida", COR["ap"])}
+SECAO_BUILD = {"Início": "Começa com", "Botas": "Botas", "Núcleo do patch": "Itens principais",
+               "Núcleo": "Itens principais", "Contra o rival": "O que mais ganha contra ele",
+               "Situacional": "Se o jogo pedir"}
 
 
 def ler_config():
@@ -34,10 +49,25 @@ def ler_config():
         return {"pasta_league": "", "sempre_no_topo": True}
 
 
+def veredito(nota, rival, rotulo=""):
+    """Traduz a nota do matchup para uma frase simples e uma cor."""
+    if not rival:
+        if rotulo == "Blind seguro":
+            return "Seguro sem saber o rival", COR["bom"]
+        return "Rival ainda não apareceu", COR["mut"]
+    if nota >= 1.5: return "Lane fácil", COR["bom"]
+    if nota >= 0.5: return "Vantagem sua", COR["bom"]
+    if nota > -0.5: return "Lane parelha", COR["med"]
+    if nota > -1.5: return "Lane chata, joga com calma", COR["ruim"]
+    return "Lane muito difícil", COR["ruim"]
+
+
 # ------------------------------------------------------------------ modo demonstração
 class DemoLCU:
-    demo = True
     """Finge ser o client: mostra um draft acontecendo aos poucos."""
+    demo = True
+    conectado = True
+
     def __init__(self):
         self.ids = {i + 1: c["name"] for i, c in enumerate(motor.CH.values())}
         if motor.PATCH:
@@ -45,22 +75,65 @@ class DemoLCU:
         self.rev = {v: k for k, v in self.ids.items()}
         self.t0 = time.time()
         self.porta = "demo"
-        etapas = [
+        self.etapas = [
             (["Lee Sin"], [], ["Fiora", "Vayne"], None),
             (["Lee Sin", "Ahri"], ["Viego", "Kai'Sa"], ["Fiora", "Vayne"], None),
             (["Lee Sin", "Ahri", "Jinx"], ["Viego", "Kai'Sa", "Leona", "Irelia"], ["Fiora", "Vayne"], None),
             (["Lee Sin", "Ahri", "Jinx", "Thresh"], ["Viego", "Kai'Sa", "Leona", "Irelia", "Syndra"], ["Fiora", "Vayne"], "Poppy"),
         ]
-        self.etapas = etapas
-
-    conectado = True
 
     def conectar(self): return True
     def campeoes(self): return self.ids
     def meus_campeoes(self): return None
     def maestria(self): return {self.rev["Volibear"]: 850000, self.rev["Poppy"]: 240000}
 
+    def _em_jogo(self):
+        return time.time() - self.t0 > 30
+
+    def fase(self):
+        return "InProgress" if self._em_jogo() else "ChampSelect"
+
+    def meu_puuid(self):
+        return "eu"
+
+    def partida(self):
+        al, ini, _, meu = self.etapas[-1]
+        pos = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+        return {"gameData": {
+            "teamOne": [{"puuid": "eu", "championId": self.rev[meu], "selectedPosition": "TOP"}]
+            + [{"puuid": f"a{n}", "championId": self.rev[c], "selectedPosition": pos[n + 1]} for n, c in enumerate(al)],
+            "teamTwo": [{"puuid": f"i{n}", "championId": self.rev[c],
+                         "selectedPosition": {"Irelia": "TOP", "Viego": "JUNGLE", "Syndra": "MIDDLE", "Kai'Sa": "BOTTOM"}.get(c, "UTILITY")}
+                        for n, c in enumerate(ini)]}}
+
+    def ao_vivo(self, pat):
+        """Partida simulada: a cada 8 s passam ~4 min de jogo e os inimigos compram itens."""
+        if not pat or not self._em_jogo():
+            return None
+        seg = time.time() - self.t0 - 30
+        k = int(seg / 8)
+        compras = {
+            "Poppy": ["Doran's Shield", "Sunfire Aegis", "Plated Steelcaps", "Unending Despair"],
+            "Irelia": ["Doran's Blade", "Sterak's Gage", "Death's Dance"],
+            "Syndra": ["Doran's Ring", "Zhonya's Hourglass", "Banshee's Veil", "Morellonomicon"],
+            "Kai'Sa": ["Doran's Blade", "Mortal Reminder", "Infinity Edge"],
+            "Viego": ["Black Cleaver"], "Leona": ["Locket of the Iron Solari"]}
+        ids = lambda c: [i for i in (pat.item_id_por_en.get(n) for n in compras.get(c, [])[:k + 1]) if i]
+        pos = {"Irelia": "TOP", "Viego": "JUNGLE", "Syndra": "MIDDLE", "Kai'Sa": "BOTTOM", "Leona": "UTILITY"}
+        abates = {"Syndra": min(k * 2, 9), "Kai'Sa": k}
+        aliados = {"Lee Sin": ["Black Cleaver"], "Ahri": ["Luden's Companion"], "Jinx": ["Infinity Edge"], "Thresh": []}
+        return {"meu": {"campeao": "Poppy", "posicao": "TOP", "itens": ids("Poppy"), "abates": k, "mortes": 1, "nivel": 6 + k,
+                        "assist": 2 * k, "cs": int(seg * 2.4), "keystone": 8437},
+                "inimigos": [{"campeao": c, "posicao": pos[c], "itens": ids(c), "abates": abates.get(c, 1), "mortes": 2,
+                              "assist": k, "cs": int(seg * (0.6 if c in ("Leona", "Viego") else 2.2)), "nivel": 6 + k} for c in pos],
+                "aliados": [{"campeao": c, "posicao": "", "abates": 2 + (c == "Jinx") * k, "mortes": 2, "nivel": 6 + k,
+                             "assist": k, "cs": int(seg * (0.6 if c in ("Thresh", "Lee Sin") else 2.3)),
+                             "itens": [i for i in (pat.item_id_por_en.get(n) for n in it[:k]) if i]} for c, it in aliados.items()],
+                "ouro": (seg * 61) % 2600, "tempo": 240 + seg * 30}
+
     def sessao(self):
+        if self._em_jogo():
+            return None
         i = min(int((time.time() - self.t0) / 6), len(self.etapas) - 1)
         al, ini, ban, meu = self.etapas[i]
         return {"localPlayerCellId": 0,
@@ -69,41 +142,29 @@ class DemoLCU:
                 "theirTeam": [{"cellId": 5 + n, "championId": self.rev[c]} for n, c in enumerate(ini)],
                 "actions": [[{"type": "ban", "completed": True, "championId": self.rev[b]} for b in ban]]}
 
-    def aplicar_runas(self, *a): time.sleep(.3)
-    def aplicar_feiticos(self, *a): time.sleep(.3)
+    def aplicar_runas(self, *a, **k): time.sleep(.6)
+    def aplicar_feiticos(self, *a): time.sleep(.6)
 
 
 # ------------------------------------------------------------------ trabalho em segundo plano
-def carregar_dados(fila):
-    fila.put(("status", "Carregando o patch atual…"))
-    pat = ddragon.carregar()
-    stats = None
+def carregar_stats():
     try:
-        stats = json.load(open(ESTATS, encoding="utf-8"))
+        return json.load(open(ESTATS, encoding="utf-8"))
     except Exception:
-        pass
-    motor.configurar(pat, stats if pat else None)
-    if pat:
-        txt = f"Patch {pat.versao} · {len(pat.campeoes)} campeões"
-    else:
-        txt = "Sem dados do patch (sem internet?): usando só a base de conhecimento"
-    if stats and pat:
-        txt += f"  ·  Estatísticas: {motor.fonte_stats()} (gerado {stats.get('gerado_em', '?')})"
-        if stats.get("patch") != pat.curto:
-            txt += "  ·  desatualizadas: rode coletar.bat"
-    elif pat:
-        txt += "  ·  Sem estatísticas de partidas: rode coletar.bat"
-    fila.put(("patch", txt))
-    return pat
+        return None
 
 
 def trabalhador(lcu, fila, parar):
     nomes, dono, maes = {}, None, {}
-    pat = carregar_dados(fila)
+    fila.put(("status", "carregando"))
+    pat = ddragon.carregar()
+    stats = carregar_stats()
+    motor.configurar(pat, stats if pat else None)
+    fila.put(("patch", None))
     while not parar.is_set():
         if not lcu.conectado or not nomes:
             if not lcu.conectado:
-                fila.put(("status", "Procurando o client do LoL… (abra o client e faça login)"))
+                fila.put(("status", "procurando"))
             if lcu.conectado or lcu.conectar():
                 try:
                     nomes = {i: c["nome"] for i, c in pat.campeoes.items()} if pat and not getattr(lcu, "demo", False) else {}
@@ -130,286 +191,1115 @@ def trabalhador(lcu, fila, parar):
             lcu.porta = None
             continue
         if s is None:
-            fila.put(("status", "Conectado. Esperando a seleção de campeões…"))
-            fila.put(("sessao", None))
+            partida = jogo = None
+            if lcu.fase() in FASES_EM_JOGO:
+                try:
+                    partida = ler_partida(lcu.partida(), nomes, lcu.meu_puuid())
+                except Exception:
+                    partida = None
+                jogo = lcu.ao_vivo(motor.PATCH)
+                if jogo:
+                    partida = partida or {"aliados": [a["campeao"] for a in jogo.get("aliados", [])],
+                                          "inimigos": [e["campeao"] for e in jogo["inimigos"]],
+                                          "banidos": [], "meu": jogo["meu"]["campeao"], "posicao": "",
+                                          "flash_segundo": False, "em_partida": True}
+                    top = next((e["campeao"] for e in jogo["inimigos"] if e["posicao"] == "TOP"), None)
+                    if top:
+                        partida["rival_top"] = top
+            fila.put(("status", "partida" if partida else "conectado"))
+            fila.put(("sessao", partida))
+            fila.put(("ao_vivo", jogo))
         else:
-            fila.put(("status", "Na seleção de campeões"))
+            fila.put(("status", "draft"))
             fila.put(("sessao", ler_sessao(s, nomes)))
         parar.wait(1.5)
 
 
+# ------------------------------------------------------------------ peças da interface
+def _clarear(cor, f=0.15):
+    r, g, b = (int(cor[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(int(x + (255 - x) * f) for x in (r, g, b))
+
+
+class Botao(tk.Label):
+    """Botão liso (o do Tk é pequeno e cinza)."""
+    def __init__(self, pai, texto, comando, cor=None, cor_txt="#14110a", grande=True, **kw):
+        cor = cor or COR["ouro"]
+        super().__init__(pai, text=texto, bg=cor, fg=cor_txt, cursor="hand2",
+                         font=(FB, 11 if grande else 10), padx=18 if grande else 12, pady=9 if grande else 5, **kw)
+        self.cor, self.comando = cor, comando
+        self.bind("<Enter>", lambda e: self.config(bg=_clarear(self.cor)))
+        self.bind("<Leave>", lambda e: self.config(bg=self.cor))
+        self.bind("<Button-1>", lambda e: self.comando and self.comando())
+
+
+class Link(tk.Label):
+    def __init__(self, pai, texto, comando, bg, **kw):
+        super().__init__(pai, text=texto, bg=bg, fg=COR["link"], cursor="hand2", font=(F, 10), **kw)
+        self.bind("<Button-1>", lambda e: comando(e))
+        self.bind("<Enter>", lambda e: self.config(fg=COR["txt"]))
+        self.bind("<Leave>", lambda e: self.config(fg=COR["link"]))
+
+
+class Rolagem(tk.Frame):
+    """Área com barra de rolagem (a roda do mouse funciona em qualquer lugar dela)."""
+    def __init__(self, pai, bg):
+        super().__init__(pai, bg=bg)
+        self.cv = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.sb = ttk.Scrollbar(self, orient="vertical", command=self.cv.yview, style="Fina.Vertical.TScrollbar")
+        self.dentro = tk.Frame(self.cv, bg=bg)
+        self._id = self.cv.create_window(0, 0, window=self.dentro, anchor="nw")
+        self.cv.configure(yscrollcommand=self.sb.set)
+        self.cv.pack(side="left", fill="both", expand=True)
+        self.sb.pack(side="right", fill="y")
+        self.dentro.bind("<Configure>", lambda e: self.cv.configure(scrollregion=self.cv.bbox("all")))
+        self.cv.bind("<Configure>", lambda e: self.cv.itemconfigure(self._id, width=e.width))
+        self.bind_all("<MouseWheel>", self._roda, add="+")
+
+    def _roda(self, e):
+        w = e.widget
+        while w is not None:
+            if w is self:
+                if self.dentro.winfo_height() > self.cv.winfo_height():
+                    self.cv.yview_scroll(int(-e.delta / 120) * 3, "units")
+                return
+            w = getattr(w, "master", None)
+
+    def largura(self):
+        return max(self.cv.winfo_width(), 300)
+
+
+def kda(j):
+    return f"{j['abates']}/{j['mortes']}" + (f"/{j['assist']}" if "assist" in j else "")
+
+
+def mil(v):
+    """3150 -> '3,2k' (como o jogo mostra)."""
+    return f"{v / 1000:.1f}k".replace(".", ",")
+
+
 # ------------------------------------------------------------------ janela
+ABAS_DRAFT = ["Pick", "Runas", "Itens", "Lane"]
+ABAS_JOGO = ["Agora", "Itens", "Lane"]
+
+
 class App:
     def __init__(self, raiz, lcu, demo=False):
         self.r, self.lcu, self.demo = raiz, lcu, demo
         self.cfg = ler_config()
         self.fila, self.parar = queue.Queue(), threading.Event()
+        self.estado = "carregando"
+        self.pronto = False         # patch carregado
         self.sessao = None
-        self.ultimo = None
         self.dono, self.maes = None, {}
         self.res = None
-        self.escolhido = None      # campeão em detalhe
-        self.manual = False        # usuário clicou em algum
+        self.escolhido = None       # campeão em destaque
+        self.manual = False         # usuário clicou em algum
+        self.rival_forcado = None
+        self.mais_motivos = False
+        self.retorno = {}           # "runas"/"feiticos" -> (campeão, texto, cor)
+        self.ao_vivo = None         # partida em andamento (ao_vivo.ler)
+        self.analise = None         # motor.analise_ao_vivo
+        self.aba = {"draft": "Pick", "jogo": "Agora"}
+        self._l_ouro = None
+        self._fotos = {}
+        self._wraps = []
+        self._assin = None
+        self._mtime = self._mtime_stats()
+        self.janela_cfg = None
+        self.coleta = None          # processo do coletor (só enquanto o app está aberto)
         self._montar()
         threading.Thread(target=trabalhador, args=(lcu, self.fila, self.parar), daemon=True).start()
         self.r.after(200, self._loop)
+        self.r.after(5000, self._vigiar_stats)
         self.r.protocol("WM_DELETE_WINDOW", self._sair)
 
+    # -------------------------------------------------------------- estrutura fixa
     def _montar(self):
         r = self.r
         r.title("IlhaDraft" + (" (demonstração)" if self.demo else ""))
-        r.geometry("1000x680")
-        r.minsize(820, 560)
+        esc = r.winfo_fpixels("1i") / 96
+        r.geometry(f"{int(480 * esc)}x{int(820 * esc)}")
+        r.minsize(int(420 * esc), int(560 * esc))
         r.configure(bg=COR["bg"])
         r.attributes("-topmost", bool(self.cfg.get("sempre_no_topo", True)))
         st = ttk.Style(r)
         try: st.theme_use("clam")
         except tk.TclError: pass
-        f = ("Segoe UI", 10)
-        st.configure(".", background=COR["bg"], foreground=COR["txt"], font=f, fieldbackground=COR["card"])
-        st.configure("Card.TFrame", background=COR["card"])
-        st.configure("T.TLabel", font=("Segoe UI Semibold", 18), foreground=COR["txt"])
-        st.configure("M.TLabel", foreground=COR["mut"])
-        st.configure("C.TLabel", background=COR["card"])
-        st.configure("CM.TLabel", background=COR["card"], foreground=COR["mut"])
-        st.configure("TButton", background=COR["acc"], foreground="#061018", font=("Segoe UI Semibold", 10), padding=8, borderwidth=0)
-        st.map("TButton", background=[("active", "#8fe3ff"), ("disabled", COR["linha"])])
-        st.configure("TCheckbutton", background=COR["bg"], foreground=COR["mut"])
-        st.configure("Treeview", background=COR["card"], fieldbackground=COR["card"], foreground=COR["txt"],
-                     rowheight=30, borderwidth=0, font=f)
-        st.configure("Treeview.Heading", background=COR["linha"], foreground=COR["txt"], font=("Segoe UI Semibold", 10))
-        st.map("Treeview", background=[("selected", "#24506a")])
-        st.configure("TCombobox", fieldbackground=COR["linha"], background=COR["linha"], foreground=COR["txt"],
-                     arrowcolor=COR["txt"], bordercolor=COR["linha"], padding=4)
-        st.map("TCombobox", fieldbackground=[("readonly", COR["linha"])], foreground=[("readonly", COR["txt"])],
-           selectbackground=[("readonly", COR["linha"])], selectforeground=[("readonly", COR["txt"])])
-        r.option_add("*TCombobox*Listbox.background", COR["card"])
-        r.option_add("*TCombobox*Listbox.foreground", COR["txt"])
+        st.configure("Fina.Vertical.TScrollbar", background=COR["linha"], troughcolor=COR["bg"], bordercolor=COR["bg"],
+                     arrowcolor=COR["mut"], lightcolor=COR["linha"], darkcolor=COR["linha"], gripcount=0, arrowsize=10)
+        st.map("Fina.Vertical.TScrollbar", background=[("active", COR["mut"])])
 
-        top = ttk.Frame(r); top.pack(fill="x", padx=16, pady=(12, 4))
-        ttk.Label(top, text="IlhaDraft", style="T.TLabel").pack(side="left")
-        self.v_topo = tk.BooleanVar(value=bool(self.cfg.get("sempre_no_topo", True)))
-        ttk.Checkbutton(top, text="Sempre na frente", variable=self.v_topo, command=self._topo).pack(side="right")
-        self.l_status = ttk.Label(top, text="Iniciando…", style="M.TLabel"); self.l_status.pack(side="right", padx=16)
-        self.l_patch = ttk.Label(r, text="", style="M.TLabel", wraplength=960, justify="left")
-        self.l_patch.pack(fill="x", padx=16)
+        topo = tk.Frame(r, bg=COR["bg"]); topo.pack(fill="x", padx=20, pady=(14, 8))
+        tk.Label(topo, text="IlhaDraft", bg=COR["bg"], fg=COR["txt"], font=(FX, 17)).pack(side="left")
+        if self.demo:
+            tk.Label(topo, text="demo", bg=COR["sup2"], fg=COR["mut"], font=(FB, 8), padx=6).pack(side="left", padx=8, pady=(4, 0))
+        eng = tk.Label(topo, text="⚙", bg=COR["bg"], fg=COR["mut"], font=(F, 15), cursor="hand2")
+        eng.pack(side="right")
+        eng.bind("<Button-1>", self._abrir_config)
+        eng.bind("<Enter>", lambda e: eng.config(fg=COR["txt"]))
+        eng.bind("<Leave>", lambda e: eng.config(fg=COR["mut"]))
+        self.ponto = tk.Canvas(topo, width=10, height=10, bg=COR["bg"], highlightthickness=0)
+        self.l_status = tk.Label(topo, text="", bg=COR["bg"], fg=COR["mut"], font=(F, 10))
+        self.l_status.pack(side="right", padx=(4, 14))
+        self.ponto.pack(side="right")
 
-        info = ttk.Frame(r, style="Card.TFrame", padding=12); info.pack(fill="x", padx=16, pady=6)
-        ttk.Label(info, text="Rival no top:", style="C.TLabel", font=("Segoe UI Semibold", 10)).grid(row=0, column=0, sticky="w")
-        self.v_rival = tk.StringVar(value="(automático)")
-        self.cb_rival = ttk.Combobox(info, textvariable=self.v_rival, width=22, state="readonly")
-        self.cb_rival.grid(row=0, column=1, sticky="w", padx=8)
-        self.cb_rival.bind("<<ComboboxSelected>>", lambda e: self._recalcular(forcar=True))
-        self.l_rival = ttk.Label(info, text="", style="CM.TLabel"); self.l_rival.grid(row=0, column=2, sticky="w")
-        self.l_times = ttk.Label(info, text="", style="CM.TLabel", wraplength=920, justify="left")
-        self.l_times.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.barra_abas = tk.Frame(r, bg=COR["bg"])
+        self.barra_abas.pack(fill="x", padx=20)
+        tk.Frame(r, bg=COR["linha"], height=1).pack(fill="x")
 
-        corpo = ttk.Frame(r); corpo.pack(fill="both", expand=True, padx=16, pady=6)
-        corpo.columnconfigure(0, weight=2, minsize=330); corpo.columnconfigure(1, weight=3); corpo.rowconfigure(0, weight=1)
+        self.corpo = Rolagem(r, COR["bg"]); self.corpo.pack(fill="both", expand=True)
+        self.corpo.cv.bind("<Configure>", self._ao_redimensionar, add="+")
+        self._mostrar_status()
+        self._render(forcar=True)
 
-        esq = ttk.Frame(corpo, style="Card.TFrame", padding=10); esq.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        ttk.Label(esq, text="Melhores picks agora", style="C.TLabel", font=("Segoe UI Semibold", 12)).pack(anchor="w", pady=(0, 6))
-        self.tv = ttk.Treeview(esq, columns=("nota", "mu"), show="tree headings", selectmode="browse")
-        self.tv.heading("#0", text="Campeão"); self.tv.heading("nota", text="Nota"); self.tv.heading("mu", text="Matchup")
-        self.tv.column("#0", width=130, minwidth=110); self.tv.column("nota", width=50, minwidth=45, anchor="center"); self.tv.column("mu", width=120, minwidth=100)
-        self.tv.tag_configure("pool", foreground=COR["acc"])
-        self.tv.pack(fill="both", expand=True)
-        self.tv.bind("<<TreeviewSelect>>", self._clicou)
-        linha = ttk.Frame(esq, style="Card.TFrame"); linha.pack(fill="x", pady=(8, 0))
-        ttk.Label(linha, text="Ver outro:", style="CM.TLabel").pack(side="left")
-        self.v_outro = tk.StringVar()
-        cb = ttk.Combobox(linha, textvariable=self.v_outro, values=sorted(c["name"] for c in motor.CH.values()), width=18)
-        cb.pack(side="left", padx=6)
-        cb.bind("<<ComboboxSelected>>", lambda e: self._ver(self.v_outro.get(), manual=True))
-        cb.bind("<Return>", lambda e: self._ver(self.v_outro.get(), manual=True))
+    def _ao_redimensionar(self, e):
+        for lb, folga in self._wraps:
+            try: lb.config(wraplength=max(e.width - folga, 200))
+            except tk.TclError: pass
 
-        dir_ = ttk.Frame(corpo, style="Card.TFrame", padding=10); dir_.grid(row=0, column=1, sticky="nsew")
-        self.tx = tk.Text(dir_, bg=COR["card"], fg=COR["txt"], relief="flat", wrap="word", font=("Segoe UI", 10),
-                          padx=6, pady=4, highlightthickness=0, cursor="arrow")
-        bt = ttk.Frame(dir_, style="Card.TFrame"); bt.pack(side="bottom", fill="x", pady=(8, 0))
-        sb = ttk.Scrollbar(dir_, orient="vertical", command=self.tx.yview); sb.pack(side="right", fill="y")
-        self.tx.configure(yscrollcommand=sb.set)
-        self.tx.pack(fill="both", expand=True)
-        for nome, cfg in {"h1": dict(font=("Segoe UI Semibold", 18), foreground=COR["txt"]),
-                          "h2": dict(font=("Segoe UI Semibold", 11), foreground=COR["acc"], spacing1=10),
-                          "bom": dict(foreground=COR["bom"], font=("Segoe UI Semibold", 10)),
-                          "med": dict(foreground=COR["med"], font=("Segoe UI Semibold", 10)),
-                          "ruim": dict(foreground=COR["ruim"], font=("Segoe UI Semibold", 10)),
-                          "mut": dict(foreground=COR["mut"]), "b": dict(font=("Segoe UI Semibold", 10))}.items():
-            self.tx.tag_configure(nome, **cfg)
-        self.b_runa = ttk.Button(bt, text="Importar runas para o client", command=self._runas)
-        self.b_runa.pack(side="left")
-        self.b_feit = ttk.Button(bt, text="Colocar feitiços", command=self._feiticos)
-        self.b_feit.pack(side="left", padx=8)
-        self.l_acao = ttk.Label(bt, text="", style="CM.TLabel"); self.l_acao.pack(side="left", padx=6)
+    def _mostrar_status(self):
+        txt, cor = STATUS[self.estado]
+        self.l_status.config(text=txt)
+        self.ponto.delete("all"); self.ponto.create_oval(1, 1, 9, 9, fill=cor, outline=cor)
 
-        self._escrever_vazio()
+    def _modo(self):
+        if self.sessao is None:
+            return None
+        return "jogo" if self.sessao.get("em_partida") else "draft"
 
-    # -------------------------------------------------------------- loop
+    def _desenhar_abas(self):
+        for w in self.barra_abas.winfo_children():
+            w.destroy()
+        modo = self._modo()
+        if not modo:
+            return
+        for nome in (ABAS_JOGO if modo == "jogo" else ABAS_DRAFT):
+            ativa = nome == self.aba[modo]
+            f = tk.Frame(self.barra_abas, bg=COR["bg"], cursor="hand2"); f.pack(side="left", padx=(0, 18))
+            lb = tk.Label(f, text=nome, bg=COR["bg"], fg=COR["txt"] if ativa else COR["mut"], font=(FB if ativa else F, 11),
+                          cursor="hand2")
+            lb.pack(pady=(2, 6))
+            tk.Frame(f, bg=COR["ouro"] if ativa else COR["bg"], height=2).pack(fill="x")
+            for w in (f, lb):
+                w.bind("<Button-1>", lambda e, n=nome, m=modo: self._trocar_aba(m, n))
+
+    def _trocar_aba(self, modo, nome):
+        self.aba[modo] = nome
+        self._render()
+        self.corpo.cv.yview_moveto(0)
+
+    # -------------------------------------------------------------- laço de eventos
     def _loop(self):
+        mudou = icone = False
         try:
             while True:
                 tipo, dado = self.fila.get_nowait()
                 if tipo == "status":
-                    self.l_status.config(text=dado)
+                    if dado != self.estado:
+                        self.estado = dado; self._mostrar_status(); mudou = True
                 elif tipo == "patch":
-                    self.l_patch.config(text=dado)
-                    self._recalcular()
+                    self.pronto = True; mudou = True
+                    self._iniciar_coleta()
                 elif tipo == "extra":
-                    self.dono, self.maes = dado
+                    self.dono, self.maes = dado; mudou = True
                 elif tipo == "sessao":
                     if dado != self.sessao:
-                        novo = (dado or {}).get("inimigos") != (self.sessao or {}).get("inimigos") if self.sessao else True
-                        self.sessao = dado
-                        if dado is None:
-                            self.manual = False
-                        self._recalcular(novo_draft=novo)
+                        if dado is None:  # o draft (ou a partida) acabou: a próxima começa do zero
+                            self.manual, self.rival_forcado, self.retorno = False, None, {}
+                            self.aba = {"draft": "Pick", "jogo": "Agora"}
+                        self.sessao = dado; mudou = True
+                elif tipo == "ao_vivo":
+                    self.ao_vivo = dado
+                    self.analise = motor.analise_ao_vivo(dado["meu"]["campeao"], dado, (self.res or {}).get("rival")) if dado else None
+                    if dado and self._l_ouro is not None:
+                        try: self._l_ouro.config(text=self._txt_ouro())
+                        except tk.TclError: self._l_ouro = None
+                    mudou = True
                 elif tipo == "acao":
-                    self.l_acao.config(text=dado)
+                    qual, camp, txt, cor = dado
+                    self.retorno[qual] = (camp, txt, cor); mudou = True
+                elif tipo == "paginas_cheias":
+                    self._paginas_cheias(*dado)
+                elif tipo == "icone":
+                    icone = True
+                elif tipo == "chave":
+                    self._resultado_chave(*dado)
         except queue.Empty:
             pass
+        if mudou or icone:
+            self._recalcular()
+            self._render(forcar=icone)
         self.r.after(300, self._loop)
 
-    def _recalcular(self, forcar=False, novo_draft=False):
+    def _mtime_stats(self):
+        try: return os.path.getmtime(ESTATS)
+        except OSError: return None
+
+    def _vigiar_stats(self):
+        """Quando o coletor termina, as estatísticas novas entram sem precisar reabrir o programa."""
+        m = self._mtime_stats()
+        if m != self._mtime and self.pronto and motor.PATCH:
+            self._mtime = m
+            motor.configurar(motor.PATCH, carregar_stats())
+            self._recalcular(); self._render(forcar=True)
+            self._atualizar_cfg()
+        self.r.after(5000, self._vigiar_stats)
+
+    def _recalcular(self):
         s = self.sessao
-        if s is None and not forcar:
-            self.tv.delete(*self.tv.get_children())
-            self.l_times.config(text=""); self.l_rival.config(text="")
-            self.cb_rival.config(values=["(automático)"]); self.v_rival.set("(automático)")
-            self._escrever_vazio()
+        if s is None:
+            self.res = None
             return
-        s = s or {"aliados": [], "inimigos": [], "banidos": [], "meu": None, "posicao": ""}
-        escolha = self.v_rival.get()
-        self.cb_rival.config(values=["(automático)"] + s["inimigos"] + ["—"] + sorted(motor.TOPS))
-        rival_forcado = None if escolha in ("(automático)", "—") else escolha
         est = {"aliados": s["aliados"], "inimigos": s["inimigos"], "banidos": s["banidos"],
-               "inimigo_top": rival_forcado, "dono": self.dono, "maestria": self.maes}
+               "inimigo_top": self.rival_forcado or s.get("rival_top"), "dono": self.dono, "maestria": self.maes}
         self.res = motor.recomendar(est, top_n=10)
-        rv = self.res["rival"]
-        self.l_rival.config(text=("palpite: " + rv) if rv and not rival_forcado else
-                            ("" if rv else "ainda não apareceu um top no time inimigo; recomendando picks seguros (blind)"))
-        partes = []
-        if s.get("posicao") and s["posicao"] != "top":
-            partes.append(f"Atenção: sua rota é {NOME_POS.get(s['posicao'], s['posicao'])}; as recomendações são para o top.")
-        partes.append("Seu time: " + (", ".join(s["aliados"]) or "—"))
-        partes.append("Inimigos: " + (", ".join(s["inimigos"]) or "—"))
-        if s["banidos"]: partes.append("Banidos: " + ", ".join(s["banidos"]))
-        partes += self.res["time"]
-        self.l_times.config(text="   ·   ".join(partes))
 
-        self.tv.delete(*self.tv.get_children())
-        for i, x in enumerate(self.res["lista"]):
-            self.tv.insert("", "end", iid=x["campeao"], text=("★ " if x["pool"] else "   ") + x["campeao"],
-                           values=(f"{x['nota']:+.1f}", x["rotulo"]), tags=("pool",) if x["pool"] else ())
-        alvo = None
+    def _destaque(self):
+        s, res = self.sessao or {}, self.res or {}
         if s.get("meu"):
-            alvo = s["meu"]
-        elif self.manual and self.escolhido:
-            alvo = self.escolhido
-        elif self.res["lista"]:
-            alvo = self.res["lista"][0]["campeao"]
-        if alvo:
-            self._ver(alvo, manual=self.manual and not s.get("meu"))
+            return s["meu"], "Você tá de"
+        if self.manual and self.escolhido:
+            return self.escolhido, "Olhando"
+        if res.get("lista"):
+            return res["lista"][0]["campeao"], "Pega"
+        return None, ""
 
-    def _clicou(self, _e):
-        sel = self.tv.selection()
-        if sel and sel[0] != self.escolhido:
-            self._ver(sel[0], manual=True)
+    # -------------------------------------------------------------- desenho
+    def _assin_vivo(self):
+        a, j = self.analise, self.ao_vivo or {}
+        gente = ([j["meu"]] if j.get("meu") else []) + j.get("aliados", []) + j.get("inimigos", [])
+        placar = tuple((x["campeao"], x["abates"], x["mortes"], x.get("assist"), x.get("cs", 0) // 10, x.get("nivel"),
+                        tuple(x["itens"])) for x in gente)
+        if not a:
+            return placar
+        return (placar, a["item"], a["agora"], a["porque"], round(a["share_ap"] * 50), a["situacao"],
+                tuple(a.get("opcoes") or []), tuple(d["id"] for d in a.get("combina") or []),
+                a["dica_ouro"][:14] if a["agora"] else "")
 
-    def _ver(self, campeao, manual=False):
-        if not campeao or motor.info(campeao).get("desconhecido") and campeao not in motor.CH:
-            pass
-        self.manual = manual or self.manual
-        self.escolhido = motor.info(campeao)["name"]
-        if self.tv.exists(self.escolhido) and self.tv.selection() != (self.escolhido,):
-            self.tv.selection_set(self.escolhido)
-        self._detalhes()
-
-    # -------------------------------------------------------------- painel de detalhes
-    def _escrever_vazio(self):
-        t = self.tx; t.config(state="normal"); t.delete("1.0", "end")
-        t.insert("end", "Esperando a seleção de campeões\n", "h1")
-        t.insert("end", "\nAbra o client do League of Legends e entre numa fila. Quando a seleção de campeões começar, "
-                        "este painel mostra o melhor pick para o top contra o time inimigo, com runas, feitiços e build.\n\n", "mut")
-        t.insert("end", "Dica: o campeão que você passar o mouse ou travar aparece aqui automaticamente.", "mut")
-        t.config(state="disabled")
-
-    def _detalhes(self):
-        c = self.escolhido
-        res = self.res or {"rival": None, "perfil_inimigo": motor.analisar_times([], [])[1]}
-        rv = res["rival"]
-        t = self.tx; t.config(state="normal"); t.delete("1.0", "end")
-        t.insert("end", c + ("\n" if not rv else f"  vs {rv}\n"), "h1")
-        if rv:
-            nota, mot, _ = motor.matchup(c, rv)
-            tag = "bom" if nota >= 0.5 else "med" if nota > -0.5 else "ruim"
-            t.insert("end", motor.rotulo(nota) + "\n", tag)
+    def _render(self, forcar=False):
+        c, _ = self._destaque()
+        assin = (self.estado, self.pronto, json.dumps(self.sessao, sort_keys=True), c, self.rival_forcado,
+                 self.mais_motivos, tuple(sorted(self.retorno.items())), motor.fonte_stats(), json.dumps(self.aba),
+                 tuple(x["campeao"] for x in (self.res or {}).get("lista", [])), self._assin_vivo())
+        if assin == self._assin and not forcar:
+            return
+        self._assin = assin
+        topo = self.corpo.cv.yview()[0]
+        for w in self.corpo.dentro.winfo_children():
+            w.destroy()
+        self._wraps = []
+        self._l_ouro = None
+        self._desenhar_abas()
+        modo = self._modo()
+        if not modo:
+            self._tela_espera()
         else:
-            mot = []
-            t.insert("end", "Rival de lane ainda desconhecido\n", "mut")
-        item = next((x for x in (self.res or {}).get("lista", []) if x["campeao"] == c), None)
-        motivos = item["motivos"] if item else mot
+            self._tela(modo)
+        self.corpo.dentro.update_idletasks()
+        self.corpo.cv.configure(scrollregion=self.corpo.cv.bbox("all"))
+        self.corpo.cv.yview_moveto(topo)
+
+    def _secao(self, titulo=None, topo=18):
+        """Bloco sem moldura: um título pequeno em cima e o conteúdo embaixo."""
+        f = tk.Frame(self.corpo.dentro, bg=COR["bg"]); f.pack(fill="x", padx=20, pady=(topo, 0))
+        if titulo:
+            tk.Label(f, text=titulo.upper(), bg=COR["bg"], fg=COR["mut"], font=(FB, 9)).pack(anchor="w", pady=(0, 8))
+        return f
+
+    def _caixa(self, pai, **kw):
+        c = tk.Frame(pai, bg=COR["sup"], padx=14, pady=12, **kw)
+        c.pack(fill="x")
+        return c
+
+    def _texto(self, pai, txt, cor=None, fonte=(F, 10), folga=80, **kw):
+        lb = tk.Label(pai, text=txt, bg=pai["bg"], fg=cor or COR["txt"], font=fonte, justify="left", anchor="w",
+                      wraplength=max(self.corpo.largura() - folga, 200), **kw)
+        self._wraps.append((lb, folga))
+        return lb
+
+    def _foto(self, arq, tam):
+        k = (arq, tam)
+        if k not in self._fotos:
+            try:
+                img = tk.PhotoImage(file=arq)
+                f = max(1, round(img.width() / tam))
+                self._fotos[k] = img.subsample(f) if f > 1 else img
+            except tk.TclError:
+                self._fotos[k] = None
+        return self._fotos[k]
+
+    def _baixou(self):
+        self.fila.put(("icone", None))
+
+    def _icone(self, pai, tipo, chave, nome, tam, borda=None):
+        arq = icones.caminho(motor.PATCH, tipo, chave, self._baixou)
+        img = self._foto(arq, tam) if arq else None
+        bg = pai["bg"]
+        caixa = tk.Frame(pai, bg=borda or bg, padx=2 if borda else 0, pady=2 if borda else 0)
+        if img:
+            tk.Label(caixa, image=img, bg=bg, bd=0).pack()
+        else:
+            cv = tk.Canvas(caixa, width=tam, height=tam, bg=COR["sup2"], highlightthickness=0)
+            cv.create_text(tam / 2, tam / 2, text=(nome or "?")[:1].upper(), fill=COR["mut"], font=(FB, max(int(tam * .38), 8)))
+            cv.pack()
+        return caixa
+
+    def _campeao(self, pai, nome, tam, borda=None):
+        return self._icone(pai, "campeao", icones.alias_campeao(motor.PATCH, nome), nome, tam, borda)
+
+    def _wr(self, par):
+        j, v = par
+        return f"{v / j:.0%}".replace("%", "%"), j
+
+    # -------------------------------------------------------------- tela: esperando
+    def _tela_espera(self):
+        d = self.corpo.dentro
+        tk.Frame(d, bg=COR["bg"], height=10).pack()
+        conectado = self.estado in ("conectado", "draft", "partida")
+        titulo = "Tudo pronto. Entra numa fila." if conectado else "Abre o LoL e faz login."
+        tk.Label(d, text=titulo, bg=COR["bg"], fg=COR["txt"], font=(FX, 18), justify="left").pack(anchor="w", padx=20, pady=(16, 4))
+        self._texto(d, "Quando a seleção de campeões começar, essa janela mostra quem pegar, as runas e a build. "
+                       "Durante a partida ela acompanha os itens dos inimigos e diz o que comprar.",
+                    COR["mut"], (F, 10), folga=50).pack(anchor="w", padx=20)
+        passos = [("Abrir o LoL", conectado), ("Entrar numa fila", False), ("Escolher o campeão com a dica daqui", False)]
+        s = self._secao(topo=22)
+        atual = next((i for i, (_, feito) in enumerate(passos) if not feito), None)
+        for i, (txt, feito) in enumerate(passos):
+            l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x", pady=4)
+            marca = "✓" if feito else str(i + 1)
+            cor = COR["bom"] if feito else COR["txt"] if i == atual else COR["mut"]
+            tk.Label(l, text=marca, bg=COR["bg"], fg=cor, font=(FB, 12), width=2).pack(side="left")
+            tk.Label(l, text=txt, bg=COR["bg"], fg=cor, font=(FB if i == atual else F, 11)).pack(side="left", padx=(6, 0))
+        if self.estado == "procurando":
+            self._texto(d, "Se o LoL já tá aberto e não aparece aqui, fecha e abre o IlhaDraft de novo.",
+                        COR["mut"], (F, 9), folga=50).pack(anchor="w", padx=20, pady=(12, 0))
+        if self.pronto:
+            fs = motor.fonte_stats()
+            s = self._secao("Dados", topo=26)
+            if fs:
+                self._texto(s, f"Usando {fs} de Diamante pra cima.", COR["mut"]).pack(anchor="w")
+            else:
+                self._texto(s, "Ainda sem partidas baixadas. As dicas funcionam, mas com partidas reais do patch "
+                               "os números ficam bem mais certos.", COR["mut"]).pack(anchor="w")
+                if not coletor.chave_api():
+                    Botao(s, "Colocar a chave da Riot", self._abrir_config, grande=False).pack(anchor="w", pady=(10, 0))
+                elif self._coletando():
+                    self._texto(s, "Baixando agora em segundo plano. Os primeiros números chegam em uns 20 minutos.",
+                                COR["bom"]).pack(anchor="w", pady=(6, 0))
+
+    # -------------------------------------------------------------- tela: draft e partida
+    def _tela(self, modo):
+        s, res = self.sessao, self.res or {"rival": None, "lista": [], "time": []}
+        rv = res["rival"]
+        c, chamada = self._destaque()
+        if s.get("posicao") and s["posicao"] != "top":
+            f = tk.Frame(self.corpo.dentro, bg=COR["med"], padx=12, pady=8); f.pack(fill="x", padx=20, pady=(14, 0))
+            self._texto(f, f"Você caiu de {NOME_POS.get(s['posicao'], s['posicao'])}. As dicas daqui são pro top.",
+                        "#1a1505", (FB, 10)).pack(anchor="w")
+        aba = self.aba[modo]
+        if not c:
+            self._linha_rival(rv)
+            return
+        if modo == "jogo":
+            if aba == "Agora":
+                self._aba_agora(c, rv)
+            elif aba == "Itens":
+                self._aba_itens(c, rv, res)
+            else:
+                self._aba_lane(rv, res, modo)
+        else:
+            if aba == "Pick":
+                self._aba_pick(c, rv, res, chamada)
+            elif aba == "Runas":
+                self._aba_runas(c, rv)
+            elif aba == "Itens":
+                self._aba_itens(c, rv, res)
+            else:
+                self._aba_lane(rv, res, modo)
+        self._rodape()
+
+    def _linha_rival(self, rv):
+        s = self._secao("Contra")
+        l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x")
+        if rv:
+            self._campeao(l, rv, 34).pack(side="left", padx=(0, 10))
+            tk.Label(l, text=rv, bg=COR["bg"], fg=COR["txt"], font=(FB, 13)).pack(side="left")
+            sess = self.sessao or {}
+            certo = self.rival_forcado or (sess.get("rival_top") and rv == sess["rival_top"])
+            if not certo:
+                tk.Label(l, text="provável", bg=COR["bg"], fg=COR["mut"], font=(F, 9)).pack(side="left", padx=8, pady=(3, 0))
+        else:
+            self._texto(l, "O top deles ainda não apareceu. Por enquanto vão picks que aguentam quase tudo.",
+                        COR["mut"], folga=120).pack(side="left")
+        Link(l, "trocar", self._menu_rival, COR["bg"]).pack(side="right")
+
+    def _aba_pick(self, c, rv, res, chamada):
+        self._linha_rival(rv)
+        item = next((x for x in res.get("lista", []) if x["campeao"] == motor.info(c)["name"]), None)
+        if item:
+            nota_mu, motivos, rotulo = item["matchup"], item["motivos"], item["rotulo"]
+        elif rv:
+            nota_mu, motivos, _ = motor.matchup(c, rv); rotulo = ""
+        else:
+            nota_mu, motivos, rotulo = 0, [], ""
+        frase, cor_v = veredito(nota_mu, rv, rotulo)
+
+        s = self._secao(chamada, topo=22)
+        l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x")
+        self._campeao(l, c, 84, borda=cor_v).pack(side="left", padx=(0, 16))
+        col = tk.Frame(l, bg=COR["bg"]); col.pack(side="left", fill="x")
+        nome = motor.info(c)["name"]
+        tk.Label(col, text=nome, bg=COR["bg"], fg=COR["txt"], font=(FX, 24)).pack(anchor="w")
+        tk.Label(col, text=frase, bg=COR["bg"], fg=cor_v, font=(FB, 12)).pack(anchor="w")
+        extra = []
+        if motor.norm(c) in motor.POOL_N:
+            extra.append("da sua pool")
+        pts = (self.maes or {}).get(nome)
+        if pts and pts >= 20000:
+            extra.append(f"{pts / 1000:.0f} mil de maestria")
+        if extra:
+            tk.Label(col, text=" · ".join(extra), bg=COR["bg"], fg=COR["mut"], font=(F, 9)).pack(anchor="w", pady=(2, 0))
+
+        num = motor.numeros(c, rv)
+        if num["mu"] or num["geral"]:
+            fila = tk.Frame(s, bg=COR["bg"]); fila.pack(fill="x", pady=(14, 0))
+            if num["mu"]:
+                self._numero(fila, num["mu"], f"contra {rv}")
+            if num["geral"]:
+                self._numero(fila, num["geral"], "no top, geral")
+
         if motivos:
-            t.insert("end", "Por quê\n", "h2")
-            for m in motivos:
-                t.insert("end", "•  " + m + "\n")
-        d = motor.dica(rv)
-        if d:
-            t.insert("end", "Plano de lane\n", "h2"); t.insert("end", d + "\n")
+            s = self._secao("Por quê")
+            mostrar = motivos if self.mais_motivos else motivos[:3]
+            for m in mostrar:
+                lm = tk.Frame(s, bg=COR["bg"]); lm.pack(fill="x", pady=2)
+                tk.Label(lm, text="—", bg=COR["bg"], fg=COR["mut"], font=(F, 10)).pack(side="left", anchor="n", padx=(0, 8))
+                self._texto(lm, m, folga=90).pack(side="left", fill="x")
+            if len(motivos) > 3:
+                resto = len(motivos) - 3
+                Link(s, "menos" if self.mais_motivos else f"mais {resto} motivo{'s' if resto > 1 else ''}",
+                     self._alternar_motivos, COR["bg"]).pack(anchor="w", pady=(4, 0))
+
+        outros = [x for x in res.get("lista", []) if x["campeao"] != nome][:4]
+        if outros:
+            s = self._secao("Também dá")
+            grade = tk.Frame(s, bg=COR["bg"]); grade.pack(fill="x")
+            for i, x in enumerate(outros):
+                grade.columnconfigure(i, weight=1, uniform="o")
+                _, cx = veredito(x["matchup"], rv, x["rotulo"])
+                t = tk.Frame(grade, bg=COR["sup"], padx=6, pady=10, cursor="hand2")
+                t.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
+                self._campeao(t, x["campeao"], 40).pack()
+                tk.Label(t, text=x["campeao"], bg=COR["sup"], fg=COR["txt"], font=(FB, 9)).pack(pady=(6, 0))
+                n = motor.numeros(x["campeao"], rv)["mu"]
+                sub = f"{n[1] / n[0]:.0%} em {n[0]}" if n else ("pool" if x["pool"] else " ")
+                tk.Label(t, text=sub, bg=COR["sup"], fg=cx if n else COR["mut"], font=(F, 8)).pack()
+                self._clicavel(t, lambda nn=x["campeao"]: self._ver(nn))
+            Link(s, "ver outro campeão", self._menu_outro, COR["bg"]).pack(anchor="w", pady=(10, 0))
+
+        s = self._secao(topo=22)
+        Botao(s, "Ver runas de " + nome, lambda: self._trocar_aba("draft", "Runas"), cor=COR["sup2"], cor_txt=COR["txt"],
+              grande=False).pack(anchor="w")
+
+    def _numero(self, pai, par, legenda):
+        j, v = par
+        wr = v / j
+        cor = COR["bom"] if wr >= 0.52 else COR["ruim"] if wr <= 0.48 else COR["txt"]
+        f = tk.Frame(pai, bg=COR["sup"], padx=12, pady=8); f.pack(side="left", padx=(0, 8))
+        tk.Label(f, text=f"{wr:.0%}", bg=COR["sup"], fg=cor, font=(FX, 15)).pack(anchor="w")
+        tk.Label(f, text=f"{legenda} · {j} jogos", bg=COR["sup"], fg=COR["mut"], font=(F, 9)).pack(anchor="w")
+
+    def _aba_runas(self, c, rv):
+        nome = motor.info(c)["name"]
         rn = motor.runas(c, rv)
-        t.insert("end", "Runas\n", "h2")
-        t.insert("end", f"{rn['ks']}", "b"); t.insert("end", f"  ({rn['arvore']})\n")
-        t.insert("end", "   " + " · ".join(rn["menores"]) + "\n")
-        t.insert("end", f"Secundária: {rn['sec_arvore']}", "b"); t.insert("end", " — " + " · ".join(rn["sec"]) + "\n")
-        t.insert("end", "Fragmentos: " + " · ".join(rn["frag"]) + "\n", "mut")
-        t.insert("end", rn["motivo"] + "\n", "mut")
-        _, ftxt, mf = motor.feiticos(c, rv)
-        t.insert("end", "Feitiços\n", "h2"); t.insert("end", ftxt, "b"); t.insert("end", f"  ({mf})\n", "mut")
-        t.insert("end", "Build\n", "h2")
-        for k, v in motor.build(c, res["perfil_inimigo"], rv):
-            t.insert("end", k + ": ", "b"); t.insert("end", v + "\n")
+        s = self._secao(f"Runas · {nome}", topo=20)
+        l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x")
+        self._icone(l, "runa", rn["selectedPerkIds"][0], rn["ks"], 56).pack(side="left", padx=(0, 14))
+        col = tk.Frame(l, bg=COR["bg"]); col.pack(side="left", fill="x")
+        tk.Label(col, text=rn["ks"], bg=COR["bg"], fg=COR["txt"], font=(FB, 14)).pack(anchor="w")
+        tk.Label(col, text=f"{rn['arvore']} + {rn['sec_arvore']}", bg=COR["bg"], fg=COR["mut"], font=(F, 10)).pack(anchor="w")
+        g = tk.Frame(s, bg=COR["bg"]); g.pack(fill="x", pady=(12, 0))
+        for rid, n in zip(rn["selectedPerkIds"][1:6], rn["menores"] + rn["sec"]):
+            linha = tk.Frame(g, bg=COR["bg"]); linha.pack(fill="x", pady=2)
+            self._icone(linha, "runa", rid, n, 26).pack(side="left", padx=(0, 10))
+            tk.Label(linha, text=n, bg=COR["bg"], fg=COR["txt"], font=(F, 10)).pack(side="left")
+        self._texto(s, "Fragmentos: " + " · ".join(rn["frag"]), COR["mut"], (F, 9)).pack(anchor="w", pady=(8, 0))
+        self._texto(s, rn["motivo"], COR["txt"], (F, 10)).pack(anchor="w", pady=(10, 0))
+        lb = tk.Frame(s, bg=COR["bg"]); lb.pack(fill="x", pady=(14, 0))
+        Botao(lb, "Colocar runas", self._runas).pack(side="left")
+        self._retorno(lb, "runas", c)
+
+        par, txt, motivo = motor.feiticos(c, rv)
+        s = self._secao("Feitiços", topo=26)
+        l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x")
+        for fid, n in zip(par, txt.split(" + ")):
+            self._icone(l, "feitico", fid, n, 36).pack(side="left", padx=(0, 6))
+        tk.Label(l, text=txt, bg=COR["bg"], fg=COR["txt"], font=(FB, 12)).pack(side="left", padx=(8, 0))
+        self._texto(s, motivo, COR["txt"], (F, 10)).pack(anchor="w", pady=(8, 0))
+        lb = tk.Frame(s, bg=COR["bg"]); lb.pack(fill="x", pady=(14, 0))
+        Botao(lb, "Colocar feitiços", self._feiticos).pack(side="left")
+        self._retorno(lb, "feiticos", c)
+
+    def _wr_txt(self, j, v):
+        """Winrate com cor. Com menos de 15 jogos fica cinza: ainda é sorte, não tendência."""
+        wr = v / j
+        if j < 15:
+            return f"{wr:.0%}", COR["mut"]
+        return f"{wr:.0%}", COR["bom"] if wr >= 0.52 else COR["ruim"] if wr <= 0.48 else COR["txt"]
+
+    def _tabela_de_itens(self, pai, linhas, tenho, com_uso=True):
+        """linhas: [(id, jogos, vitórias, % dos jogos ou None)] -> tabela com ícone, nome, quantos usam e quanto ganham."""
+        g = tk.Frame(pai, bg=COR["bg"]); g.pack(fill="x")
+        g.columnconfigure(1, weight=1)
+        for col, t in ((2, "usam" if com_uso else ""), (3, "ganham")):
+            if t:
+                tk.Label(g, text=t, bg=COR["bg"], fg=COR["mut"], font=(F, 8)).grid(row=0, column=col, sticky="e", padx=(10, 0))
+        it = motor.PATCH.itens
+        for r, (iid, j, v, uso) in enumerate(linhas, start=1):
+            self._icone(g, "item", iid, it[iid]["nome"], 26).grid(row=r, column=0, sticky="w", pady=2, padx=(0, 10))
+            nome = it[iid]["nome"] + ("   ✓ você tem" if iid in tenho else "")
+            tk.Label(g, text=nome, bg=COR["bg"], fg=COR["bom"] if iid in tenho else COR["txt"], font=(F, 10),
+                     anchor="w").grid(row=r, column=1, sticky="w")
+            if com_uso and uso is not None:
+                tk.Label(g, text=f"{uso:.0%}", bg=COR["bg"], fg=COR["mut"], font=(F, 10)).grid(row=r, column=2, sticky="e", padx=(10, 0))
+            txt, cor = self._wr_txt(j, v)
+            tk.Label(g, text=f"{txt}  ({j})", bg=COR["bg"], fg=cor, font=(FB, 10)).grid(row=r, column=3, sticky="e", padx=(10, 0))
+
+    def _combina(self, titulo, lista):
+        """Itens que combinam com a build e com a runa: ícone, nome, o porquê e quanto ganha quem faz os dois juntos."""
+        if not lista:
+            return
+        it = motor.PATCH.itens
+        s = self._secao(titulo)
+        for d in lista:
+            box = self._caixa(s); box.pack_configure(pady=(0, 6))
+            l = tk.Frame(box, bg=COR["sup"]); l.pack(fill="x")
+            self._icone(l, "item", d["id"], it[d["id"]]["nome"], 36).pack(side="left", padx=(0, 12), anchor="n")
+            col = tk.Frame(l, bg=COR["sup"]); col.pack(side="left", fill="x", expand=True)
+            topo = tk.Frame(col, bg=COR["sup"]); topo.pack(fill="x")
+            tk.Label(topo, text=it[d["id"]]["nome"], bg=COR["sup"], fg=COR["txt"], font=(FB, 11)).pack(side="left")
+            if d.get("par"):
+                j, v, b = d["par"]
+                txt, cor = self._wr_txt(j, v)
+                tk.Label(topo, text=f"  ({j})", bg=COR["sup"], fg=COR["mut"], font=(F, 9)).pack(side="right")
+                tk.Label(topo, text=txt, bg=COR["sup"], fg=cor, font=(FB, 10)).pack(side="right")
+                tk.Label(topo, text="os dois juntos ", bg=COR["sup"], fg=COR["mut"], font=(F, 9)).pack(side="right")
+            for m in d["motivos"][:2]:
+                self._texto(col, m, COR["mut"], (F, 9), folga=150).pack(anchor="w", pady=(2, 0))
+
+    def _aba_itens(self, c, rv, res):
+        perfil = res.get("perfil_inimigo") or motor.analisar_times([], [])[1]
+        nome = motor.info(c)["name"]
+        vivo = self.ao_vivo if (self.sessao or {}).get("em_partida") else None
+        tenho = set((vivo or {}).get("meu", {}).get("itens", []))
+        linhas = dict(motor.build(c, perfil, rv))
+        tab = motor.tabela_itens(c, rv)
+        if vivo and tenho:
+            s = self._secao(f"Você tem · {nome}", topo=20)
+            l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x")
+            for iid in sorted((i for i in tenho if motor.item_visivel(i)), key=lambda i: -motor.PATCH.itens[i]["preco"]):
+                self._icone(l, "item", iid, motor.PATCH.itens[iid]["nome"], 30).pack(side="left", padx=(0, 4))
+        s = self._secao("Começa com" + ("" if vivo else f" · {nome}"), topo=20 if not vivo else 18)
+        self._linha_icones(s, linhas.get("Início", ""))
+        if tab and tab["nucleo"]:
+            s = self._secao(f"Itens principais · {tab['jogos']} jogos de {nome} no top")
+            self._tabela_de_itens(s, tab["nucleo"], tenho)
+            if tab["botas"]:
+                s = self._secao("Botas")
+                self._tabela_de_itens(s, tab["botas"], tenho)
+            if tab["contra"]:
+                s = self._secao(f"O que mais ganha contra {rv}")
+                self._tabela_de_itens(s, [(i, j, v, None) for i, j, v in tab["contra"]], tenho, com_uso=False)
+            self._texto(self.corpo.dentro, "usam = em quantos jogos o item aparece · ganham = vitória com ele "
+                                           "(entre parênteses, os jogos; em cinza, menos de 15 jogos)",
+                        COR["mut"], (F, 8), folga=50).pack(anchor="w", padx=20, pady=(6, 0))
+        else:
+            for k in ("Botas", "Núcleo"):
+                if k in linhas:
+                    s = self._secao(SECAO_BUILD.get(k, k))
+                    self._linha_icones(s, linhas[k])
+        if vivo:
+            a = self.analise or {}
+            base = list(tenho) + ([a["item"]] if a.get("item") else [])
+            ks = vivo["meu"].get("keystone")
+            lista = motor.sinergias(c, base, ks, 4, excluir={a.get("item")})
+            self._combina("Combina com o que você tá fazendo", lista)
+        else:
+            nuc = [x[0] for x in (tab or {}).get("nucleo", [])] or motor._nucleo_ids(c, perfil)
+            pag = motor.runas(c, rv)
+            ks = pag["selectedPerkIds"][0] if pag else None
+            if nuc:
+                nome1 = motor.PATCH.itens[nuc[0]]["nome"]
+                lista = motor.sinergias(c, nuc[:1], ks, 4)
+                self._combina(f"Depois de {nome1}" + (f", com {pag['ks']}" if pag else ""), lista)
+        if "Situacional" in linhas:
+            s = self._secao("Se o jogo pedir")
+            self._linha_icones(s, linhas["Situacional"])
+
+    def _linha_icones(self, s, texto):
+        ids = icones.itens_no_texto(motor.PATCH, texto)
+        if ids:
+            linha = tk.Frame(s, bg=COR["bg"]); linha.pack(fill="x")
+            for iid in ids[:6]:
+                self._icone(linha, "item", iid, motor.PATCH.itens[iid]["nome"], 30).pack(side="left", padx=(0, 4))
+        self._texto(s, texto, COR["mut"] if ids else COR["txt"], (F, 9 if ids else 10)).pack(anchor="w", pady=(6, 0))
+
+    def _aba_lane(self, rv, res, modo):
+        s = self.sessao or {}
+        if rv:
+            sec = self._secao(f"Lane contra {rv}", topo=20)
+            dica = motor.dica(rv)
+            self._texto(sec, dica or "Sem anotação pra esse matchup ainda. Dá pra escrever a sua em dados.py → DICAS.",
+                        COR["txt"] if dica else COR["mut"], (F, 10)).pack(anchor="w")
+        vivo = self.ao_vivo if modo == "jogo" else None
+        if vivo:
+            meu = [vivo["meu"]["campeao"]] + [x["campeao"] for x in vivo.get("aliados", [])]
+            inimigos = [x["campeao"] for x in vivo["inimigos"]]
+        else:
+            meu = ([s["meu"]] if s.get("meu") else []) + s.get("aliados", [])
+            inimigos = s.get("inimigos", [])
+        self._lista_time("Seu time", meu, motor.resumo_time(meu))
+        self._lista_time("Time deles", inimigos, motor.resumo_time(inimigos))
+        for n in res.get("time", []) if not vivo else []:
+            self._texto(self.corpo.dentro, n, COR["med"], (F, 10), folga=50).pack(anchor="w", padx=20, pady=(8, 0))
+
+    def _lista_time(self, titulo, nomes, resumo):
+        s = self._secao(titulo)
+        if not nomes:
+            tk.Label(s, text="ninguém escolheu ainda", bg=COR["bg"], fg=COR["mut"], font=(F, 10)).pack(anchor="w")
+            return
+        for n in nomes:
+            l = tk.Frame(s, bg=COR["bg"]); l.pack(fill="x", pady=2)
+            self._campeao(l, n, 28).pack(side="left", padx=(0, 10))
+            tk.Label(l, text=n, bg=COR["bg"], fg=COR["txt"], font=(F, 10), width=12, anchor="w").pack(side="left")
+            d = motor.info(n)["dmg"]
+            tk.Label(l, text={"AP": "mágico", "AD": "físico"}.get(d, "misto"), bg=COR["bg"],
+                     fg={"AP": COR["ap"], "AD": COR["ad"]}.get(d, COR["mut"]), font=(F, 9)).pack(side="left")
+        if resumo:
+            self._texto(s, " · ".join(resumo), COR["mut"], (F, 9)).pack(anchor="w", pady=(6, 0))
+
+    def _txt_ouro(self):
+        j = self.ao_vivo or {}
+        return f"{int(j.get('tempo', 0) // 60)} min · {j.get('ouro', 0):.0f} de ouro no bolso"
+
+    def _aba_agora(self, c, rv):
+        a, j = self.analise, self.ao_vivo
+        if not j:
+            s = self._secao(topo=24)
+            self._texto(s, "Esperando a partida carregar…", COR["mut"]).pack(anchor="w")
+            return
+        s = self._secao(topo=16)
+        cab = tk.Frame(s, bg=COR["bg"]); cab.pack(fill="x")
+        self._campeao(cab, c, 40).pack(side="left", padx=(0, 10))
+        col = tk.Frame(cab, bg=COR["bg"]); col.pack(side="left")
+        tk.Label(col, text=f"{motor.info(c)['name']}" + (f" contra {rv}" if rv else ""), bg=COR["bg"], fg=COR["txt"],
+                 font=(FB, 13)).pack(anchor="w")
+        self._l_ouro = tk.Label(col, text=self._txt_ouro(), bg=COR["bg"], fg=COR["mut"], font=(F, 10))
+        self._l_ouro.pack(anchor="w")
+        if not a:
+            self._texto(s, "Sem os dados do patch (sem internet?), então não dá pra ler os itens agora.",
+                        COR["mut"]).pack(anchor="w", pady=(10, 0))
+            self._placar(j, None)
+            return
+        if a["texto_situacao"]:
+            cor = {"frente": COR["bom"], "atras": COR["ruim"]}.get(a["situacao"], COR["txt"])
+            self._texto(s, a["texto_situacao"], cor, (FB, 11)).pack(anchor="w", pady=(10, 0))
+
+        it = motor.PATCH.itens
+        s = self._secao("Compra agora" if a["agora"] == a["item"] and a["item"] else "Próximo item", topo=16)
+        if a["item"]:
+            box = self._caixa(s)
+            l = tk.Frame(box, bg=COR["sup"]); l.pack(fill="x")
+            self._icone(l, "item", a["item"], it[a["item"]]["nome"], 52, borda=COR["ouro"]).pack(side="left", padx=(0, 12), anchor="n")
+            col = tk.Frame(l, bg=COR["sup"]); col.pack(side="left", fill="x")
+            tk.Label(col, text=it[a["item"]]["nome"], bg=COR["sup"], fg=COR["txt"], font=(FB, 13)).pack(anchor="w")
+            self._texto(col, a["porque"], folga=160).pack(anchor="w")
+            num = a.get("numeros") or {}
+            partes = []
+            if num.get("geral"):
+                jg, vg, uso = num["geral"]
+                partes.append((self._wr_txt(jg, vg), f"de vitória com {motor.info(c)['name']} ({jg} jogos, {uso:.0%} usam)"
+                                                     + (" · poucos jogos ainda" if jg < 15 else "")))
+            if num.get("vs"):
+                jv, vv = num["vs"]
+                partes.append((self._wr_txt(jv, vv), f"contra {rv} ({jv} jogos)"))
+            for (txt, cor), resto in partes:
+                ln = tk.Frame(col, bg=COR["sup"]); ln.pack(anchor="w", pady=(4, 0))
+                tk.Label(ln, text=txt, bg=COR["sup"], fg=cor, font=(FB, 10)).pack(side="left")
+                tk.Label(ln, text=" " + resto, bg=COR["sup"], fg=COR["mut"], font=(F, 9)).pack(side="left")
+            l2 = tk.Frame(box, bg=COR["sup"]); l2.pack(fill="x", pady=(12, 0))
+            if a["agora"] and a["agora"] != a["item"]:
+                self._icone(l2, "item", a["agora"], it[a["agora"]]["nome"], 28).pack(side="left", padx=(0, 10))
+            cor = COR["bom"] if a["agora"] == a["item"] else COR["mut"]
+            lb = tk.Label(l2, text=a["dica_ouro"], bg=COR["sup"], fg=cor, font=(F, 10), justify="left", anchor="w",
+                          wraplength=max(self.corpo.largura() - 140, 200))
+            self._wraps.append((lb, 140))
+            lb.pack(side="left", fill="x")
+            if a.get("opcoes"):
+                op = tk.Frame(box, bg=COR["sup"]); op.pack(fill="x", pady=(12, 0))
+                tk.Label(op, text="Também serve:", bg=COR["sup"], fg=COR["mut"], font=(F, 9)).pack(side="left", padx=(0, 8))
+                for iid in a["opcoes"]:
+                    f = tk.Frame(op, bg=COR["sup"]); f.pack(side="left", padx=(0, 10))
+                    self._icone(f, "item", iid, it[iid]["nome"], 26).pack(side="left", padx=(0, 4))
+                    g = motor.stats_item(c, iid, rv)["geral"]
+                    txt, cor = self._wr_txt(g[0], g[1]) if g else ("–", COR["mut"])
+                    tk.Label(f, text=txt, bg=COR["sup"], fg=cor, font=(FB, 9)).pack(side="left")
+        else:
+            self._texto(s, a["porque"], COR["bom"], (FB, 11)).pack(anchor="w")
+
+        ks = a.get("keystone")
+        self._combina("Combina com sua build" + (f" e com {motor.nome_runa(ks)}" if ks else ""), a.get("combina"))
+
+        self._placar(j, a)
+
+        s = self._secao("Dano deles")
+        barra = tk.Canvas(s, height=10, bg=COR["bg"], highlightthickness=0)
+        barra.pack(fill="x")
+
+        def desenhar(_e=None, b=barra, f=a["share_ap"]):
+            w = b.winfo_width(); x = int(w * f)
+            b.delete("all")
+            b.create_rectangle(0, 0, x, 10, fill=COR["ap"], outline="")
+            b.create_rectangle(x, 0, w, 10, fill=COR["ad"], outline="")
+        barra.bind("<Configure>", desenhar)
+        leg = tk.Frame(s, bg=COR["bg"]); leg.pack(fill="x", pady=(4, 0))
+        tk.Label(leg, text=f"mágico {a['share_ap']:.0%}", bg=COR["bg"], fg=COR["ap"], font=(FB, 9)).pack(side="left")
+        tk.Label(leg, text=f"físico {1 - a['share_ap']:.0%}", bg=COR["bg"], fg=COR["ad"], font=(FB, 9)).pack(side="right")
+        self._texto(s, "Conta pelo nível e pelos itens de dano de cada um. Atualiza quando alguém compra.",
+                    COR["mut"], (F, 8)).pack(anchor="w", pady=(2, 0))
+
+    def _placar(self, j, a):
+        """Placar dos 10, como o TAB: nível, K/D/A, CS, ouro em itens e itens."""
+        it = motor.PATCH.itens if motor.PATCH else {}
+        s = self._secao("Placar")
+        g = tk.Frame(s, bg=COR["bg"]); g.pack(fill="x")
+        g.columnconfigure(5, weight=1)
+        perigo = a["pior"]["campeao"] if a else None
+        nos = [j["meu"]] + j.get("aliados", [])
+        eles = j["inimigos"]
+        tot_nos, tot_eles = sum(motor._valor(x) for x in nos), sum(motor._valor(x) for x in eles)
+        r = 0
+        for titulo, gente, tot, outro in (("Seu time", nos, tot_nos, tot_eles), ("Deles", eles, tot_eles, tot_nos)):
+            dif = tot - outro
+            cab = tk.Frame(g, bg=COR["bg"]); cab.grid(row=r, column=0, columnspan=7, sticky="we", pady=(8 if r else 0, 4))
+            tk.Label(cab, text=titulo, bg=COR["bg"], fg=COR["txt"], font=(FB, 10)).pack(side="left")
+            tk.Label(cab, text=f"  {mil(tot)} em itens", bg=COR["bg"], fg=COR["ouro"], font=(F, 9)).pack(side="left")
+            if titulo == "Seu time" and abs(dif) >= 300:
+                tk.Label(cab, text=f"  ({'+' if dif > 0 else ''}{mil(dif)})", bg=COR["bg"],
+                         fg=COR["bom"] if dif > 0 else COR["ruim"], font=(FB, 9)).pack(side="left")
+            r += 1
+            for col, t in enumerate(["", "", "nv", "K/D/A", "CS", "itens", ""]):
+                if t:
+                    tk.Label(g, text=t, bg=COR["bg"], fg=COR["mut"], font=(F, 8)).grid(row=r, column=col, sticky="w", padx=(0, 8))
+            r += 1
+            for x in sorted(gente, key=lambda x: -motor._valor(x)):
+                eu = x is j["meu"]
+                bg = COR["sup"] if eu else COR["bg"]
+                d = motor.info(x["campeao"])["dmg"]
+                celulas = []
+                ic = tk.Frame(g, bg=bg); ic.grid(row=r, column=0, sticky="nsw", pady=1)
+                self._campeao(ic, x["campeao"], 22).pack(padx=(2, 6), pady=1)
+                nome = x["campeao"] + ("  (você)" if eu else "")
+                celulas.append(tk.Label(g, text=nome, bg=bg, fg={"AP": COR["ap"], "AD": COR["ad"]}.get(d, COR["txt"]),
+                                        font=(FB if eu or x["campeao"] == perigo else F, 9), anchor="w"))
+                celulas.append(tk.Label(g, text=str(x.get("nivel", "")), bg=bg, fg=COR["txt"], font=(F, 9)))
+                celulas.append(tk.Label(g, text=kda(x), bg=bg, fg=COR["txt"], font=(F, 9)))
+                celulas.append(tk.Label(g, text=str(x.get("cs", "")), bg=bg, fg=COR["txt"], font=(F, 9)))
+                celulas.append(tk.Label(g, text=mil(motor._valor(x)), bg=bg, fg=COR["ouro"], font=(FB, 9)))
+                for col, w in enumerate(celulas, start=1):
+                    w.grid(row=r, column=col, sticky="nsew", padx=(0, 8), pady=1)
+                its = tk.Frame(g, bg=bg); its.grid(row=r, column=6, sticky="nsw", pady=1)
+                for iid in sorted((i for i in x["itens"] if motor.item_visivel(i)), key=lambda i: -it[i]["preco"])[:6]:
+                    self._icone(its, "item", iid, it[iid]["nome"], 16).pack(side="left", padx=(0, 1), pady=3)
+                r += 1
+        if perigo:
+            p = a["pior"]
+            self._texto(s, f"Mais perigoso agora: {perigo} ({p['abates']}/{p['mortes']}, {mil(p['ouro'])} em itens, "
+                           f"dano {'mágico' if p['magico'] else 'físico'}).", COR["mut"], (F, 9)).pack(anchor="w", pady=(6, 0))
+
+    def _rodape(self):
         fs = motor.fonte_stats()
-        t.insert("end", "\n" + (f"Dados de partidas: {fs}, Diamante+. Matchups com poucos jogos usam também a base de conhecimento."
-                                 if fs else "Sem estatísticas de partidas: notas, runas e build vêm da base de conhecimento. Rode coletar.bat para usar o patch atual."), "mut")
-        t.config(state="disabled")
+        self._texto(self.corpo.dentro, (f"Números: {fs}, Diamante+." if fs else
+                                        "Sem partidas baixadas: os números aparecem depois que você baixar (⚙)."),
+                    COR["mut"], (F, 8), folga=50).pack(anchor="w", padx=20, pady=(26, 18))
+
+    def _clicavel(self, w, fn):
+        w.bind("<Button-1>", lambda e: fn())
+        for f in w.winfo_children():
+            f.configure(cursor="hand2")
+            self._clicavel(f, fn)
+
+    def _retorno(self, pai, qual, c):
+        camp, txt, cor = self.retorno.get(qual, (None, "", None))
+        if camp == c and txt:
+            lb = tk.Label(pai, text=txt, bg=pai["bg"], fg=cor, font=(FB, 10), justify="left",
+                          wraplength=max(self.corpo.largura() - 230, 150))
+            self._wraps.append((lb, 230))
+            lb.pack(side="left", padx=12)
+
+    # -------------------------------------------------------------- menus e cliques
+    def _alternar_motivos(self, _e=None):
+        self.mais_motivos = not self.mais_motivos
+        self._render()
+
+    def _ver(self, campeao):
+        self.escolhido, self.manual, self.mais_motivos = motor.info(campeao)["name"], True, False
+        self.aba["draft"] = "Pick"
+        self._render()
+        self.corpo.cv.yview_moveto(0)
+
+    def _menu_letras(self, menu, nomes, fn):
+        por_letra = {}
+        for n in sorted(set(nomes)):
+            por_letra.setdefault(n[:1].upper(), []).append(n)
+        for letra, ns in por_letra.items():
+            sub = tk.Menu(menu, tearoff=0)
+            for n in ns:
+                sub.add_command(label=n, command=lambda n=n: fn(n))
+            menu.add_cascade(label=letra, menu=sub)
+
+    def _menu_rival(self, e):
+        m = tk.Menu(self.r, tearoff=0)
+        m.add_command(label="Automático", command=lambda: self._rival(None))
+        inimigos = (self.sessao or {}).get("inimigos", [])
+        if inimigos:
+            m.add_separator()
+            for n in inimigos:
+                m.add_command(label=n, command=lambda n=n: self._rival(n))
+        m.add_separator()
+        outro = tk.Menu(m, tearoff=0)
+        self._menu_letras(outro, motor.TOPS, self._rival)
+        m.add_cascade(label="Outro campeão", menu=outro)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _rival(self, nome):
+        self.rival_forcado = nome
+        self._recalcular(); self._render()
+
+    def _menu_outro(self, e):
+        m = tk.Menu(self.r, tearoff=0)
+        self._menu_letras(m, [x["name"] for x in motor.CH.values()], self._ver)
+        m.tk_popup(e.x_root, e.y_root)
 
     # -------------------------------------------------------------- ações no client
-    def _em_fundo(self, fn, ok, txt):
+    def _em_fundo(self, qual, c, fn, ok, cheias=None):
         if not self.lcu.conectado:
-            self.l_acao.config(text="Client não conectado."); return
-        self.l_acao.config(text=txt)
+            self.retorno[qual] = (c, "O LoL não tá aberto.", COR["ruim"]); self._render(); return
+        self.retorno[qual] = (c, "Colocando…", COR["mut"]); self._render()
+
         def run():
             try:
-                fn(); self.fila.put(("acao", ok))
+                fn(); self.fila.put(("acao", (qual, c, ok, COR["bom"])))
+            except PaginasCheias as e:
+                self.fila.put(("acao", (qual, c, "", COR["mut"])))
+                self.fila.put(("paginas_cheias", (c, e.atual)))
             except Exception as e:
-                self.fila.put(("acao", f"Não deu certo: {str(e)[:80]}"))
+                self.fila.put(("acao", (qual, c, "Não rolou: " + str(e)[:120], COR["ruim"])))
         threading.Thread(target=run, daemon=True).start()
 
+    def _pagina_runas(self, c):
+        rn = motor.runas(c, (self.res or {}).get("rival"))
+        return (f"IlhaDraft: {motor.info(c)['name']}", rn["primaryStyleId"], rn["subStyleId"], rn["selectedPerkIds"])
+
     def _runas(self):
-        if not self.escolhido: return
-        c = self.escolhido; rn = motor.runas(c, (self.res or {}).get("rival"))
-        self._em_fundo(lambda: self.lcu.aplicar_runas(f"IlhaDraft: {c}", rn["primaryStyleId"], rn["subStyleId"], rn["selectedPerkIds"]),
-                       f"Runas de {c} aplicadas.", "Aplicando runas…")
+        c, _ = self._destaque()
+        if not c: return
+        args = self._pagina_runas(c)
+        self._em_fundo("runas", c, lambda: self.lcu.aplicar_runas(*args), "Pronto, tá no client.")
+
+    def _paginas_cheias(self, c, atual):
+        if not atual:
+            self.retorno["runas"] = (c, "Suas páginas tão cheias. Apaga uma no client e clica de novo.", COR["ruim"])
+            self._render(); return
+        ok = messagebox.askyesno(
+            "Páginas de runas cheias",
+            f"Todas as suas páginas de runas estão em uso.\n\n"
+            f"Posso usar a página \"{atual.get('name', '?')}\" (a selecionada agora) pro IlhaDraft? "
+            f"Ela vai ser trocada pelas runas recomendadas e daqui pra frente o IlhaDraft usa sempre ela.",
+            parent=self.r)
+        if not ok:
+            self.retorno["runas"] = (c, "Beleza, não mexi em nada.", COR["mut"]); self._render(); return
+        args = self._pagina_runas(c)
+        self._em_fundo("runas", c, lambda: self.lcu.aplicar_runas(*args, substituir=atual["id"]), "Pronto, tá no client.")
 
     def _feiticos(self):
-        if not self.escolhido: return
-        par, txt, _ = motor.feiticos(self.escolhido, (self.res or {}).get("rival"))
+        c, _ = self._destaque()
+        if not c: return
+        par, _txt, _ = motor.feiticos(c, (self.res or {}).get("rival"))
         a, b = par
         if (self.sessao or {}).get("flash_segundo") and a == 4:
             a, b = b, a
-        self._em_fundo(lambda: self.lcu.aplicar_feiticos(a, b), f"{txt} colocados.", "Colocando feitiços…")
+        self._em_fundo("feiticos", c, lambda: self.lcu.aplicar_feiticos(a, b), "Pronto, trocados.")
+
+    # -------------------------------------------------------------- configurações
+    def _abrir_config(self, *_):
+        if self.janela_cfg and self.janela_cfg.winfo_exists():
+            self.janela_cfg.lift(); return
+        j = self.janela_cfg = tk.Toplevel(self.r)
+        j.title("Configurações"); j.configure(bg=COR["bg"]); j.transient(self.r)
+        j.attributes("-topmost", True)
+        esc = self.r.winfo_fpixels("1i") / 96
+        j.geometry(f"{int(440 * esc)}x{int(560 * esc)}+{self.r.winfo_x() + 20}+{self.r.winfo_y() + 60}")
+        tk.Label(j, text="Configurações", bg=COR["bg"], fg=COR["txt"], font=(FX, 16)).pack(anchor="w", padx=20, pady=(16, 6))
+        largura = int(390 * esc)
+
+        def secao(titulo):
+            f = tk.Frame(j, bg=COR["bg"]); f.pack(fill="x", padx=20, pady=(16, 0))
+            tk.Label(f, text=titulo.upper(), bg=COR["bg"], fg=COR["mut"], font=(FB, 9)).pack(anchor="w", pady=(0, 6))
+            return f
+
+        def txt(pai, t, cor=COR["mut"], tam=9):
+            tk.Label(pai, text=t, bg=COR["bg"], fg=cor, font=(F, tam), justify="left", wraplength=largura).pack(anchor="w", pady=(2, 0))
+
+        c = secao("Chave da Riot")
+        txt(c, "Só serve pra baixar partidas. Cola a chave (começa com RGAPI-) e salva.")
+        self.v_chave = tk.StringVar()
+        e = tk.Entry(c, textvariable=self.v_chave, show="•", bg=COR["sup"], fg=COR["txt"], insertbackground=COR["txt"],
+                     relief="flat", font=(F, 11), highlightthickness=1, highlightbackground=COR["linha"], highlightcolor=COR["ouro"])
+        e.pack(fill="x", pady=(8, 8), ipady=6)
+        lb = tk.Frame(c, bg=COR["bg"]); lb.pack(fill="x")
+        Botao(lb, "Colar", self._colar_chave, cor=COR["sup2"], cor_txt=COR["txt"], grande=False).pack(side="left")
+        Botao(lb, "Salvar", self._salvar_chave, grande=False).pack(side="left", padx=8)
+        self.l_chave = tk.Label(c, text="", bg=COR["bg"], fg=COR["mut"], font=(FB, 10), justify="left", wraplength=largura)
+        self.l_chave.pack(anchor="w", pady=(8, 0))
+
+        c = secao("Partidas")
+        self.l_dados = tk.Label(c, text="", bg=COR["bg"], fg=COR["txt"], font=(F, 10), justify="left", wraplength=largura)
+        self.l_dados.pack(anchor="w")
+        self.v_coleta = tk.BooleanVar(value=bool(self.cfg.get("coletar_com_app", True)))
+        tk.Checkbutton(c, text="Baixar partidas enquanto o IlhaDraft estiver aberto", variable=self.v_coleta,
+                       command=self._alternar_coleta, bg=COR["bg"], fg=COR["txt"], selectcolor=COR["sup"],
+                       activebackground=COR["bg"], activeforeground=COR["txt"], font=(F, 10), bd=0,
+                       highlightthickness=0).pack(anchor="w", pady=(8, 0))
+        txt(c, "Roda escondido e com prioridade baixa, pra não pesar no jogo. Fechou o IlhaDraft, parou. "
+               "Os números se atualizam a cada 20 minutos.")
+        self.l_coletar = tk.Label(c, text="", bg=COR["bg"], fg=COR["mut"], font=(FB, 10), justify="left", wraplength=largura)
+        self.l_coletar.pack(anchor="w", pady=(6, 0))
+
+        c = secao("Janela")
+        self.v_topo = tk.BooleanVar(value=bool(self.cfg.get("sempre_no_topo", True)))
+        tk.Checkbutton(c, text="Ficar sempre por cima do LoL", variable=self.v_topo, command=self._topo,
+                       bg=COR["bg"], fg=COR["txt"], selectcolor=COR["sup"], activebackground=COR["bg"],
+                       activeforeground=COR["txt"], font=(F, 10), bd=0, highlightthickness=0).pack(anchor="w")
+        self._atualizar_cfg()
+
+    def _atualizar_cfg(self):
+        if not (self.janela_cfg and self.janela_cfg.winfo_exists()):
+            return
+        k = coletor.chave_api()
+        if not self.l_chave.cget("text"):
+            self.l_chave.config(text=f"Chave salva (termina em …{k[-4:]})" if k else "Nenhuma chave salva.",
+                                fg=COR["bom"] if k else COR["mut"])
+        fs = motor.fonte_stats()
+        gerado = (motor.STATS or {}).get("gerado_em")
+        self.l_dados.config(text=(f"Usando {fs} (atualizado {gerado})." if fs else "Nenhuma partida baixada ainda."),
+                            fg=COR["bom"] if fs else COR["txt"])
+        if self._coletando():
+            self.l_coletar.config(text="Baixando agora, em segundo plano.", fg=COR["bom"])
+        elif self.cfg.get("coletar_com_app", True) and not k:
+            self.l_coletar.config(text="Parado: falta a chave.", fg=COR["med"])
+        else:
+            self.l_coletar.config(text="Parado.", fg=COR["mut"])
+
+    def _colar_chave(self):
+        try:
+            self.v_chave.set(self.r.clipboard_get().strip())
+        except tk.TclError:
+            self.l_chave.config(text="Não tem nada copiado.", fg=COR["ruim"])
+
+    def _salvar_chave(self):
+        m = re.search(coletor._PADRAO_CHAVE, self.v_chave.get())
+        if not m:
+            self.l_chave.config(text="Isso não parece uma chave. Ela começa com RGAPI-.", fg=COR["ruim"])
+            return
+        k = m.group(0)
+        self.l_chave.config(text="Testando com a Riot…", fg=COR["mut"])
+        threading.Thread(target=lambda: self.fila.put(("chave", (k, coletor.chave_valida(k)))), daemon=True).start()
+
+    def _resultado_chave(self, k, ok):
+        if not (self.janela_cfg and self.janela_cfg.winfo_exists()):
+            return
+        if not ok:
+            self.l_chave.config(text="A Riot recusou essa chave. Confere se copiou ela inteira.", fg=COR["ruim"])
+            return
+        try:
+            coletor.salvar_chave(k)
+        except OSError as e:
+            self.l_chave.config(text=f"Não consegui salvar: {e}", fg=COR["ruim"]); return
+        self.v_chave.set("")
+        self.l_chave.config(text=f"Chave salva e aceita (termina em …{k[-4:]})", fg=COR["bom"])
+        self._iniciar_coleta()
+        self._atualizar_cfg()
+
+    # -------------------------------------------------------------- coleta em segundo plano
+    def _coletando(self):
+        return self.coleta is not None and self.coleta.poll() is None
+
+    def _iniciar_coleta(self):
+        """Roda o coletor enquanto o app está aberto: sem janela, com prioridade baixa no processador.
+        Ele recebe o PID do app e para sozinho se o app fechar (até se travar)."""
+        if self.demo or self._coletando() or not self.cfg.get("coletar_com_app", True) or not coletor.chave_api():
+            return False
+        if getattr(sys, "frozen", False):
+            exe = os.path.join(AQUI, "IlhaDraft-Coletor.exe")
+            if not os.path.isfile(exe):
+                return False
+            cmd = [exe]
+        else:
+            py = sys.executable
+            if py.lower().endswith("pythonw.exe"):
+                py = py[:-len("pythonw.exe")] + "python.exe"
+            cmd = [py, os.path.join(AQUI, "coletor.py")]
+        cmd += ["--minutos", "100000", "--analisar-a-cada", "20", "--pai", str(os.getpid()), "--sem-portal"]
+        try:
+            os.makedirs(os.path.join(AQUI, "dados_coletados"), exist_ok=True)
+            log = open(os.path.join(AQUI, "dados_coletados", "coleta.log"), "w", encoding="utf-8")
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            self.coleta = subprocess.Popen(cmd, cwd=AQUI, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                           env=env, creationflags=0x08000000 | 0x00004000)  # sem janela, abaixo do normal
+            return True
+        except OSError:
+            self.coleta = None
+            return False
+
+    def _parar_coleta(self):
+        if self._coletando():
+            self.coleta.terminate()
+        self.coleta = None
+
+    def _alternar_coleta(self):
+        self.cfg["coletar_com_app"] = self.v_coleta.get()
+        self._salvar_cfg()
+        if self.v_coleta.get():
+            if not coletor.chave_api():
+                self.l_coletar.config(text="Salva a chave primeiro (logo acima).", fg=COR["ruim"]); return
+            self._iniciar_coleta()
+        else:
+            self._parar_coleta()
+        self._atualizar_cfg()
+
+    def _salvar_cfg(self):
+        try: json.dump(self.cfg, open(CONFIG, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        except Exception: pass
 
     def _topo(self):
         self.r.attributes("-topmost", self.v_topo.get())
         self.cfg["sempre_no_topo"] = self.v_topo.get()
-        try: json.dump(self.cfg, open(CONFIG, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-        except Exception: pass
+        self._salvar_cfg()
 
     def _sair(self):
+        self._parar_coleta()
         self.parar.set(); self.r.destroy()
 
 
 def main():
+    if os.name == "nt":
+        try:  # texto nítido em telas com zoom (125%, 150%…)
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
     demo = "--demo" in sys.argv
     cfg = ler_config()
     lcu = DemoLCU() if demo else LCU(cfg.get("pasta_league", ""))

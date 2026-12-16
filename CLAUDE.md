@@ -22,7 +22,7 @@ O objetivo é ajudar o jogador a sair do Diamante. As explicações importam tan
 - **Tudo em português do Brasil**: interface, mensagens, comentários e README.
 - **Funcionar sem estatísticas e sem internet:** o motor sempre cai para a base de conhecimento (`dados.py`).
 - **Regras da Riot** (não quebrar):
-  - não ler nem modificar o jogo em andamento;
+  - partida em andamento: ler **só** pela Live Client Data API oficial (`https://127.0.0.1:2999`, em `ao_vivo.py`); nunca ler memória nem arquivos do jogo, nunca escrever nada no jogo e não mostrar o que o jogo não mostra (nada de timers de habilidade, de feitiço ou de jungle inimigos). Hoje ela é usada só para sugerir o próximo item (decidido pelo jogador em 15/12/2026);
   - não automatizar ações no jogo;
   - não revelar nomes escondidos no draft ranqueado;
   - não contornar o captcha do portal de desenvolvedor;
@@ -34,8 +34,10 @@ O objetivo é ajudar o jogador a sair do Diamante. As explicações importam tan
 
 | Arquivo | Papel |
 |---|---|
-| `app.py` | Janela Tkinter. Uma thread lê a sessão do draft a cada 1,5 s e manda para uma fila; a thread da interface recalcula. Tem `--demo`, que simula um draft sem o client. |
-| `lcu.py` | API local do client (LCU). Credenciais pelo `lockfile` ou pela linha de comando do `LeagueClientUx.exe` (PowerShell). `ler_sessao()` converte a sessão do draft em nomes. Grava runas (`/lol-perks/v1/pages`) e feitiços (`PATCH /lol-champ-select/v1/session/my-selection`). |
+| `app.py` | Janela Tkinter com abas. Fora do draft: os passos (abrir o LoL, entrar na fila). No draft: **Pick** (rival, quem pegar com veredito em frase curta, winrates reais, por quê, outras opções), **Runas** (runas e feitiços com botões), **Itens**, **Lane** (plano e os dois times). Na partida: **Agora** (frente/atrás na lane, próximo item, o que comprar com o ouro, dano mágico × físico deles, quem tá forte), **Itens**, **Lane** (os dois times com K/D e itens). A tela é redesenhada só quando a assinatura muda; o ouro e o minuto atualizam no lugar. Páginas de runas cheias: pergunta (messagebox) antes de usar a página selecionada. A ⚙ tem a chave, a opção de coleta e "sempre por cima". **Coleta só com o app aberto** (pedido do jogador, para não gastar RAM/CPU): ao carregar o patch o app inicia o coletor sem janela e com prioridade abaixo do normal (`--minutos 100000 --analisar-a-cada 20 --pai <PID do app> --sem-portal`, log em `dados_coletados/coleta.log`), encerra ao fechar, e o coletor também para sozinho se o PID do app sumir (`processo_vivo`). Na partida a aba Agora tem o próximo item (com winrate e alternativas) e o **placar dos 10** (nível, K/D/A, CS, ouro em itens, todos os itens, total por time); a aba Itens vira tabela (usam × ganham) marcando o que você já tem. O ouro no bolso só existe para o próprio jogador na API. `--demo` simula draft e partida. |
+| `ao_vivo.py` | Live Client Data API (`/liveclientdata/allgamedata`): campeões, itens, abates/mortes, nível, o seu ouro e o tempo. Acha você pelo Riot ID e não devolve nomes de jogadores. `motor.analise_ao_vivo()` usa isso para dizer o próximo item (dano real mágico × físico pelos itens comprados, anticura, crítico) e o que dá para comprar com o ouro atual. |
+| `icones.py` | Imagens do Data Dragon (campeão, item, feitiço, runa) baixadas em segundo plano para `cache/<versão>/img/`. Sem internet, a janela mostra a inicial do nome. `itens_no_texto()` acha os itens citados nas linhas da build. |
+| `lcu.py` | API local do client (LCU). Credenciais pelo `lockfile` ou pela linha de comando do `LeagueClientUx.exe` (PowerShell). `ler_sessao()` converte a sessão do draft em nomes. Durante a partida, `fase()` (`/lol-gameflow/v1/gameflow-phase`) e `ler_partida()` (`/lol-gameflow/v1/session`) dão os campeões e as rotas da partida em andamento; é o **client** que responde, não o jogo, e nenhum nome de jogador é lido. Com isso a janela mostra só Itens e Como jogar. Grava runas apagando a página antiga do IlhaDraft e criando de novo (`DELETE` + `POST /lol-perks/v1/pages`; com as páginas cheias levanta `PaginasCheias` e só usa a página selecionada com `substituir=` depois que o jogador confirma) e feitiços (`PATCH /lol-champ-select/v1/session/my-selection`). Erros do client viram `ErroLCU` com a mensagem dele. |
 | `patch.py` | Data Dragon: versão atual, `champion.json`, `runesReforged.json` e `item.json` em en_US e pt_BR, com cache em `cache/<versão>/`. Os campeões são indexados pelo **id numérico** (o mesmo do client e da API). |
 | `coletor.py` | API oficial da Riot (league-v4 + match-v5). Busca puuids de Mestre+ e Diamante, baixa ranqueadas solo (fila 420) dos últimos 14 dias e salva em SQLite (`dados_coletados/partidas.db`). `analisar()` gera `estatisticas.json`. Também cuida da captura semiautomática da chave (abre o portal no Edge e lê a área de transferência). |
 | `motor.py` | Recomendação. `configurar(patch, stats)` liga os dados. Ver a seção "Lógica do motor". |
@@ -51,7 +53,9 @@ O objetivo é ajudar o jogador a sair do Diamante. As explicações importam tan
    "vs": {"<rivalId>": [jogos, vitorias]},
    "runas": [{"estilo1", "estilo2", "perks": [9 ids], "jogos", "vitorias"}],
    "ks_vs": {"<rivalId>": {"<keystoneId>": [jogos, vitorias]}},
-   "itens": [{"id", "jogos", "vitorias"}], "botas": [...], "feiticos": [{"par": [4, 12], ...}]}}}
+   "itens": [{"id", "jogos", "vitorias"}], "botas": [...], "feiticos": [{"par": [4, 12], ...}],
+   "itens_vs": {"<rivalId>": {"<itemId>": [jogos, vitorias]}},
+   "pares": {"<itemA>-<itemB>": [jogos, vitorias]}, "itens_ks": {"<keystoneId>": {"<itemId>": [jogos, vitorias]}}}}}
 ```
 
 A ordem de `perks` é a mesma que o client espera em `selectedPerkIds`: 4 da árvore primária, 2 da secundária, 3 fragmentos.
@@ -67,15 +71,24 @@ A ordem de `perks` é a mesma que o client espera em `selectedPerkIds`: 4 da ár
   - familiaridade: pool +0,5 e maestria, com teto de 0,8.
 - `runas()`: com dados, escolhe a página de melhor winrate encolhida entre as que têm pelo menos 5% dos jogos, preferindo a keystone que mais vence contra aquele rival (mínimo de 12 jogos). Sem dados, usa regras por campeão ou arquétipo.
 - `inimigo_top()`: usa a frequência em `posicoes` quando há dados; senão, as rotas de `dados.py`.
+- `build()` ganha a linha "Contra o rival" com `itens_contra()`: itens lendários que mais venceram naquele matchup (15+ jogos no matchup, item em 15%+ deles, winrate encolhida).
+- `numeros()` dá as winrates que a tela mostra (geral com 20+ jogos, matchup com 8+). `resumo_time()` resume um time (dano, tanque, engage, cura).
+- `analise_ao_vivo()`: dano de cada inimigo = kit (120 × nível) + preço dos itens de dano, com peso por abates − mortes. Você × rival de lane pelo ouro em itens, nível e K/D (±1000 = frente/atrás). Ordem do próximo item: botas → **fechar item já começado** (componentes seus somando 400+ de ouro de um item que faz sentido) → anticura (2+ curandeiros com item de roubo de vida de 1000+) → na frente: defesa contra o inimigo mais forte → atrás: defesa contra o rival → **equilibrar armadura × resistência mágica** com o dano deles → dano dominante (60%+) → núcleo da build. Entre itens que resolvem o mesmo problema, escolhe o de maior winrate com o campeão (`stats_item`, 15+ jogos). Devolve também `opcoes` (alternativas) e `numeros` (winrate do item geral e contra o rival).
+- `sinergias(campeao, base, keystone)`: itens que combinam com os que você tem (ou vai fazer) e com a runa principal. Soma: dupla nos dados (`pares`, 6+ jogos: quanto de quem faz A faz B e se ganha mais), o que o item dá pra runa lido dos atributos do `item.json` (`_runa_e_item`: vida pro Aperto, resistências pro Pós-Choque, dano e cura pro Conquistador, velocidade de ataque pro Ritmo Fatal…) e `itens_ks`, quanto os jogadores do campeão usam o item, mesmo estilo de build (`estilo_build`: ad, ap ou tanque pelo ouro nos itens) e vida pra bruiser sem vida; dois itens de Sheen ou de Hidra não somam. O passo do núcleo em `analise_ao_vivo` usa essa nota para escolher entre os próximos itens. A runa principal na partida vem de `activePlayer.fullRunes.keystone` (só a sua). A tela mostra "Combina com sua build" na aba Agora e na aba Itens (no draft: depois do primeiro item, com a runa recomendada).
+- A tela mostra winrate de item, runa e matchup; com menos de 15 jogos o número fica cinza ("poucos jogos ainda"). `estatisticas.json` guarda os 25 itens mais usados por campeão.
 
 ## Estado atual
 
-- Feito: leitura do draft, recomendação, importação de runas e feitiços, Data Dragon, coletor com estatísticas, captura da chave pelo Edge, modo demo, `.exe`.
+- Feito: leitura do draft, recomendação, importação de runas e feitiços, Data Dragon, coletor com estatísticas, captura da chave pelo Edge, modo demo, `.exe`, interface simplificada com ícones e configurações (⚙).
+- O jogador já tem uma **Personal API Key** (não vence); ela fica no `chave.txt`. Os limites dela são iguais aos da chave de desenvolvimento, e o `Limitador` já respeita.
+- Python 3.14 instalado em `%LOCALAPPDATA%\Programs\Python\Python314`; o comando `python` ainda abre o atalho da Microsoft Store, então use `py`.
 - **Nunca testado contra os servidores reais da Riot nem contra o client real.** Foi desenvolvido num ambiente sem acesso a eles e testado com dados simulados no formato oficial. Pontos a conferir no primeiro uso real:
-  - os campos de `league-v4` (`entries[].puuid`);
+  - os campos de `league-v4` (`entries[].puuid`). Já conferido: a chave funciona em `status-v4` e na liga Desafiante do BR, **desde que** a requisição mande o `User-Agent` de `patch.CLIENTE`. Sem ele, a Cloudflare da Riot responde 403 com `error code: 1010`, o que parece chave recusada mas não é;
   - os IDs de runas da base (são validados contra `/lol-perks/v1/perks` antes de importar);
   - se o PowerShell enxerga a linha de comando do client quando ele roda como administrador;
-  - o formato de `gameVersion` comparado com a versão do Data Dragon.
+  - o formato de `gameVersion` comparado com a versão do Data Dragon;
+  - os campos da Live Client Data API (`activePlayer.riotId`, `allPlayers[].riotId/rawChampionName/position/items/scores`);
+  - os campos de `/lol-gameflow/v1/session` durante a partida (`gameData.teamOne/teamTwo[].puuid`, `championId`, `selectedPosition` e `playerChampionSelections`).
 
 ## Ideias para depois
 
@@ -92,3 +105,4 @@ A ordem de `perks` é a mesma que o client espera em `selectedPerkIds`: 4 da ár
 - Mudança na interface: rode `python app.py --demo` e veja a janela.
 - Não adicione dependências externas sem combinar antes.
 - Mantenha as respostas e os textos do programa em português, explicando o porquê das recomendações.
+- **Tom dos textos da janela:** português falado, curto, como um amigo que joga falaria ("Pega Poppy", "Lane parelha", "Você tá atrás da Irelia"). Nada de frase de assistente ("Eu recomendo…", "Com base na análise…"), de exclamação ou de emoji. O jogador pediu explicitamente que o app não tenha cara de IA.

@@ -24,6 +24,17 @@ PASTAS_PADRAO = [
 ]
 
 
+class ErroLCU(Exception):
+    """Erro do client com a mensagem dele (em vez de só 'HTTP Error 400')."""
+
+
+class PaginasCheias(ErroLCU):
+    """Todas as páginas de runas estão em uso e nenhuma é do IlhaDraft."""
+    def __init__(self, atual):
+        super().__init__("Suas páginas de runas estão cheias.")
+        self.atual = atual  # página selecionada agora (dict do client) ou None
+
+
 class LCU:
     def __init__(self, pasta_extra=""):
         self.pasta_extra = pasta_extra
@@ -87,9 +98,18 @@ class LCU:
         r.add_header("Accept", "application/json")
         if dados is not None:
             r.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(r, context=_CTX, timeout=5) as resp:
-            txt = resp.read().decode() or "null"
-            return json.loads(txt)
+        try:
+            with urllib.request.urlopen(r, context=_CTX, timeout=5) as resp:
+                txt = resp.read().decode() or "null"
+                return json.loads(txt)
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and metodo == "GET":
+                raise
+            try:
+                msg = json.loads(e.read().decode() or "{}").get("message") or ""
+            except Exception:
+                msg = ""
+            raise ErroLCU(f"o client respondeu {e.code}" + (f": {msg}" if msg else "")) from None
 
     def get(self, c):
         return self.req("GET", c)
@@ -123,29 +143,66 @@ class LCU:
                 return None
             raise
 
-    # ---------------------------------------------------------- escrita (só quando você clica)
-    def aplicar_runas(self, nome, primaria, secundaria, perks):
-        corpo = {"name": nome, "primaryStyleId": primaria, "subStyleId": secundaria,
-                 "selectedPerkIds": perks, "current": True}
+    def fase(self):
+        """Fase do client: 'Lobby', 'ChampSelect', 'InProgress', 'EndOfGame'… (é o client que responde, não o jogo)."""
         try:
+            return self.get("/lol-gameflow/v1/gameflow-phase")
+        except Exception:
+            return None
+
+    def partida(self):
+        """Dados que o client guarda da partida em andamento (campeões de cada time)."""
+        return self.get("/lol-gameflow/v1/session")
+
+    def ao_vivo(self, pat):
+        """Itens, abates e ouro da partida, pela API oficial do jogo (Live Client Data, porta 2999)."""
+        import ao_vivo
+        return ao_vivo.ler(pat)
+
+    def meu_puuid(self):
+        if not getattr(self, "_puuid", None):
+            self._puuid = (self.get("/lol-summoner/v1/current-summoner") or {}).get("puuid")
+        return self._puuid
+
+    # ---------------------------------------------------------- escrita (só quando você clica)
+    def aplicar_runas(self, nome, primaria, secundaria, perks, substituir=None):
+        """Cria a página do IlhaDraft (apagando a anterior dele) e deixa ela selecionada.
+        Com as páginas cheias, levanta PaginasCheias; chame de novo com substituir=<id> para usar aquela página."""
+        corpo = {"name": nome, "primaryStyleId": primaria, "subStyleId": secundaria,
+                 "selectedPerkIds": list(perks), "current": True}
+        try:  # confere só as runas: os fragmentos (5xxx) nem sempre aparecem nessa lista
             validas = {p["id"] for p in self.get("/lol-perks/v1/perks")}
-            faltando = [p for p in perks if p not in validas]
+            faltando = [p for p in perks if p >= 8000 and p not in validas]
             if validas and faltando:
-                raise RuntimeError(f"runas com ID desconhecido no patch atual: {faltando}. Monte a página na mão.")
-        except RuntimeError:
+                raise ErroLCU(f"o patch mudou e estas runas não existem mais: {faltando}. Monte a página na mão.")
+        except ErroLCU:
             raise
         except Exception:
             pass
-        paginas = self.get("/lol-perks/v1/pages") or []
-        minha = next((p for p in paginas if str(p.get("name", "")).startswith(("IlhaDraft", "Conselheiro")) and p.get("isEditable")), None)
-        if minha:
-            corpo["id"] = minha["id"]
-            self.req("PUT", f"/lol-perks/v1/pages/{minha['id']}", corpo)
-            self.req("PUT", "/lol-perks/v1/currentpage", minha["id"])
-        else:
+        paginas = [p for p in (self.get("/lol-perks/v1/pages") or []) if isinstance(p, dict)]
+        minhas = [p for p in paginas if str(p.get("name", "")).startswith(("IlhaDraft", "Conselheiro")) and p.get("isEditable")]
+        alvo = substituir or (minhas[0]["id"] if minhas else None)
+        if alvo is None:
+            editaveis = [p for p in paginas if p.get("isEditable") and p.get("isDeletable", True)]
+            try:
+                livres = (self.get("/lol-perks/v1/inventory") or {}).get("ownedPageCount")
+            except Exception:
+                livres = None
+            if livres is not None and len(editaveis) >= livres:
+                atual = next((p for p in paginas if p.get("current") and p.get("isEditable")), None)
+                raise PaginasCheias(atual)
+        if alvo is not None:
+            self.req("DELETE", f"/lol-perks/v1/pages/{alvo}")
+        try:
             self.req("POST", "/lol-perks/v1/pages", corpo)
+        except ErroLCU as e:
+            if alvo is None and "max" in str(e).lower():
+                raise PaginasCheias(next((p for p in paginas if p.get("current") and p.get("isEditable")), None))
+            raise
 
     def aplicar_feiticos(self, a, b):
+        if self.sessao() is None:
+            raise ErroLCU("só dá para trocar feitiço durante a seleção de campeões")
         self.req("PATCH", "/lol-champ-select/v1/session/my-selection", {"spell1Id": a, "spell2Id": b})
 
 
@@ -178,3 +235,31 @@ def ler_sessao(s, nomes):
         flash_segundo = eu.get("spell2Id") == 4
     return {"aliados": aliados, "inimigos": inimigos, "banidos": list(dict.fromkeys(banidos)),
             "meu": meu, "posicao": pos, "flash_segundo": flash_segundo}
+
+
+FASES_EM_JOGO = ("GameStart", "InProgress", "Reconnect")
+
+
+def ler_partida(g, nomes, puuid):
+    """Converte a sessão do gameflow (partida em andamento) no mesmo formato de ler_sessao.
+    Usa só os ids dos campeões e as rotas: nenhum nome de jogador é lido."""
+    gd = (g or {}).get("gameData") or {}
+    t1, t2 = gd.get("teamOne") or [], gd.get("teamTwo") or []
+    tem = lambda t: any(p.get("puuid") == puuid for p in t)
+    if puuid and tem(t1):
+        meu_t, outro = t1, t2
+    elif puuid and tem(t2):
+        meu_t, outro = t2, t1
+    else:
+        return None
+    nome = lambda i: nomes.get(i) if i and i > 0 else None
+    sel = {p.get("puuid"): p.get("championId") for p in gd.get("playerChampionSelections") or []}
+    cid = lambda p: p.get("championId") or sel.get(p.get("puuid"))
+    eu = next(p for p in meu_t if p.get("puuid") == puuid)
+    rival = next((nome(cid(p)) for p in outro if str(p.get("selectedPosition", "")).upper() == "TOP"), None)
+    pos = str(eu.get("selectedPosition") or "").lower()
+    return {"aliados": [n for n in (nome(cid(p)) for p in meu_t if p is not eu) if n],
+            "inimigos": [n for n in (nome(cid(p)) for p in outro) if n],
+            "banidos": [], "meu": nome(cid(eu)),
+            "posicao": pos if pos in ("top", "jungle", "middle", "bottom", "utility") else "",
+            "flash_segundo": False, "em_partida": True, "rival_top": rival}

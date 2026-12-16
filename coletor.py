@@ -47,6 +47,12 @@ def chave_api():
     return k
 
 
+def salvar_chave(k):
+    """Grava a chave no chave.txt, ao lado do programa (o arquivo está no .gitignore)."""
+    with open(os.path.join(AQUI, "chave.txt"), "w", encoding="utf-8") as f:
+        f.write(k.strip())
+
+
 # ------------------------------------------------------------------ API
 class Limitador:
     """Respeita os limites da chave de desenvolvimento: 20 por segundo e 100 a cada 2 minutos."""
@@ -82,7 +88,7 @@ class Riot:
             url += "?" + urllib.parse.urlencode(params)
         for tentativa in range(5):
             self.lim.esperar()
-            req = urllib.request.Request(url, headers={"X-Riot-Token": self.chave})
+            req = urllib.request.Request(url, headers={"X-Riot-Token": self.chave, **ddragon.CLIENTE})
             try:
                 with urllib.request.urlopen(req, timeout=20) as r:
                     return json.loads(r.read().decode("utf-8"))
@@ -136,7 +142,7 @@ _PADRAO_CHAVE = r"RGAPI-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 def chave_valida(chave, plataforma="br1"):
     """Testa a chave numa chamada leve (status do servidor)."""
     req = urllib.request.Request(f"https://{plataforma}.api.riotgames.com/lol/status/v4/platform-data",
-                                 headers={"X-Riot-Token": chave})
+                                 headers={"X-Riot-Token": chave, **ddragon.CLIENTE})
     try:
         with urllib.request.urlopen(req, timeout=15):
             return True
@@ -188,7 +194,7 @@ def pedir_chave_nova(plataforma="br1", espera=300):
         if m and (txt != antes or chave_valida(m.group(0), plataforma)):
             k = m.group(0)
             if chave_valida(k, plataforma):
-                open(os.path.join(AQUI, "chave.txt"), "w", encoding="utf-8").write(k)
+                salvar_chave(k)
                 print("Chave nova detectada, testada e salva no chave.txt.")
                 return k
             antes = txt
@@ -199,7 +205,7 @@ def pedir_chave_nova(plataforma="br1", espera=300):
                 linha = input().strip()
                 m = re.search(_PADRAO_CHAVE, linha)
                 if m and chave_valida(m.group(0), plataforma):
-                    open(os.path.join(AQUI, "chave.txt"), "w", encoding="utf-8").write(m.group(0))
+                    salvar_chave(m.group(0))
                     print("Chave salva no chave.txt.")
                     return m.group(0)
                 print("Isso não parece uma chave válida (começa com RGAPI-).")
@@ -249,7 +255,28 @@ def salvar_partida(db, m):
 
 
 # ------------------------------------------------------------------ coleta
-def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print):
+def processo_vivo(pid):
+    """O processo ainda está rodando? (Windows, sem precisar de permissão especial.)"""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        cod = ctypes.c_ulong()
+        k32.GetExitCodeProcess(h, ctypes.byref(cod))
+        return cod.value == 259                      # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
+
+
+def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print, continuar=lambda: True):
     fim = time.time() + minutos * 60
     log("Buscando a lista de jogadores…")
     jogadores = riot.jogadores(elo)
@@ -259,7 +286,7 @@ def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print):
     vistos = {r[0] for r in db.execute("SELECT id FROM partida")}
     novas = 0
     for puuid in jogadores:
-        if time.time() > fim:
+        if time.time() > fim or not continuar():
             break
         r = db.execute("SELECT visto FROM jogador WHERE puuid=?", (puuid,)).fetchone()
         if r and time.time() - r[0] < 12 * 3600:
@@ -267,7 +294,7 @@ def coletar(riot, db, pat, minutos=60, dias=14, elo="DIAMOND", log=print):
         ids = riot.partidas_de(puuid, desde)
         db.execute("INSERT OR REPLACE INTO jogador VALUES (?,?)", (puuid, int(time.time())))
         for mid in ids:
-            if time.time() > fim:
+            if time.time() > fim or not continuar():
                 break
             if mid in vistos:
                 continue
@@ -320,7 +347,8 @@ def analisar(db, pat, minimo_patch=3000, saida=SAIDA, log=print):
 
     def campeao(cid):
         if cid not in top:
-            top[cid] = {"jogos": 0, "vitorias": 0, "vs": {}, "runas": {}, "ks_vs": {}, "itens": {}, "botas": {}, "feiticos": {}}
+            top[cid] = {"jogos": 0, "vitorias": 0, "vs": {}, "runas": {}, "ks_vs": {}, "itens": {}, "itens_vs": {},
+                        "botas": {}, "feiticos": {}, "pares": {}, "itens_ks": {}}
         return top[cid]
 
     def soma(d, chave, vit, extra=None):
@@ -343,12 +371,22 @@ def analisar(db, pat, minimo_patch=3000, saida=SAIDA, log=print):
                 soma(c["runas"], f"{p[5]}-{p[6]}-" + ".".join(map(str, perks)), v,
                      {"estilo1": p[5], "estilo2": p[6], "perks": perks})
                 soma(c["ks_vs"].setdefault(str(rival[1]), {}), str(perks[0]), v)
+            lend = []
             for it in set(json.loads(p[8])):
                 inf = itens_info.get(it)
                 if inf and inf["lendario"]:
+                    lend.append(it)
                     soma(c["itens"], str(it), v, {"id": it})
+                    soma(c["itens_vs"].setdefault(str(rival[1]), {}), str(it), v)
+                    if len(perks) == 9 and perks[0]:
+                        soma(c["itens_ks"].setdefault(str(perks[0]), {}), str(it), v)
                 elif inf and inf["bota"]:
                     soma(c["botas"], str(it), v, {"id": it})
+            # itens feitos juntos na mesma partida (sinergia)
+            lend.sort()
+            for a_ in range(len(lend)):
+                for b_ in range(a_ + 1, len(lend)):
+                    soma(c["pares"], f"{lend[a_]}-{lend[b_]}", v)
             par = sorted([p[9], p[10]])
             soma(c["feiticos"], f"{par[0]}-{par[1]}", v, {"par": par})
 
@@ -361,7 +399,14 @@ def analisar(db, pat, minimo_patch=3000, saida=SAIDA, log=print):
             "vs": {k: [x["jogos"], x["vitorias"]] for k, x in c["vs"].items()},
             "runas": _top(c["runas"], 6, 3),
             "ks_vs": {k: {ks: [x["jogos"], x["vitorias"]] for ks, x in d.items()} for k, d in c["ks_vs"].items()},
-            "itens": _top(c["itens"], 10, 2), "botas": _top(c["botas"], 3, 2), "feiticos": _top(c["feiticos"], 3, 2),
+            "itens": _top(c["itens"], 25, 2), "botas": _top(c["botas"], 4, 2), "feiticos": _top(c["feiticos"], 3, 2),
+            # itens contra cada rival (só matchups com 10+ jogos e itens que aparecem em 3+)
+            "itens_vs": {r: {i: [x["jogos"], x["vitorias"]] for i, x in d.items() if x["jogos"] >= 3}
+                         for r, d in c["itens_vs"].items() if c["vs"][r]["jogos"] >= 10},
+            # pares de itens lendários feitos na mesma partida e itens por runa principal (3+ jogos)
+            "pares": {k: [x["jogos"], x["vitorias"]] for k, x in c["pares"].items() if x["jogos"] >= 3},
+            "itens_ks": {ks: {i: [x["jogos"], x["vitorias"]] for i, x in d.items() if x["jogos"] >= 3}
+                         for ks, d in c["itens_ks"].items()},
         }
     res = {"patch": usar[0], "patches_usados": usar, "partidas": len(partidas),
            "gerado_em": time.strftime("%Y-%m-%d %H:%M"),
@@ -380,24 +425,61 @@ def main():
     ap.add_argument("--servidor", default="br1")
     ap.add_argument("--so-analisar", action="store_true")
     ap.add_argument("--nova-chave", action="store_true", help="abre o portal da Riot para pegar uma chave nova")
+    ap.add_argument("--analisar-a-cada", type=int, default=0, metavar="MIN",
+                    help="gera estatisticas.json a cada MIN minutos durante a coleta (o IlhaDraft pega sozinho)")
+    ap.add_argument("--pai", type=int, default=0, metavar="PID",
+                    help="para sozinho quando esse processo (o IlhaDraft) fechar")
+    ap.add_argument("--sem-portal", action="store_true",
+                    help="se a chave falhar, só encerra (não abre o portal nem espera digitar)")
+    ap.add_argument("--pausar", action="store_true", help="espera Enter no fim (usado quando o IlhaDraft abre o coletor)")
     a = ap.parse_args()
+    if not sys.stdout.isatty():
+        # rodando escondido pelo app, com a saída num arquivo: escreve linha a linha e em UTF-8
+        # (no .exe as variáveis PYTHONUNBUFFERED/PYTHONIOENCODING são ignoradas)
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+        except Exception:
+            pass
+    try:
+        _rodar(a)
+    finally:
+        if a.pausar:
+            print("\nPronto! O IlhaDraft já está usando os dados novos. Aperte Enter para fechar esta janela.")
+            try:
+                input()
+            except EOFError:
+                pass
+
+
+def _rodar(a):
     pat = ddragon.carregar()
     print(f"Patch atual: {pat.versao if pat else 'desconhecido (sem internet?)'}")
     db = abrir_banco()
     if not a.so_analisar:
         k = chave_api()
         if a.nova_chave or not k or not chave_valida(k, a.servidor):
+            if a.sem_portal:
+                print("Chave ausente ou recusada: encerrando.")
+                return
             k = pedir_chave_nova(a.servidor)
+        continuar = (lambda: processo_vivo(a.pai)) if a.pai else (lambda: True)
         inicio = time.time()
-        while True:
+        while continuar():
             restante = a.minutos - (time.time() - inicio) / 60
             if restante <= 0:
                 break
+            fatia = min(restante, a.analisar_a_cada) if a.analisar_a_cada > 0 else restante
             try:
-                coletar(Riot(k, a.servidor), db, pat, restante, a.dias, a.elo)
+                novas = coletar(Riot(k, a.servidor), db, pat, fatia, a.dias, a.elo, continuar=continuar)
+                if a.analisar_a_cada > 0 and restante - fatia > 0.5 and novas:
+                    analisar(db, pat)   # parcial: o app já usa enquanto a coleta continua
+                    continue
                 break
             except ChaveInvalida:
                 db.commit()
+                if a.sem_portal:
+                    print("A Riot recusou a chave no meio da coleta: encerrando.")
+                    break
                 k = pedir_chave_nova(a.servidor)
             except KeyboardInterrupt:
                 print("Interrompido. Gerando estatísticas com o que já foi coletado…")

@@ -168,29 +168,29 @@ def _porque_pool(c, e):
     rng = h("r") or h("k")
     nome = e["name"]
     if c == "Poppy":
-        L = [h("d") and f"O W da Poppy (Steadfast Presence) bloqueia as dashes de {nome}, e a principal ferramenta da lane some.",
-             rng and "Lane contra range: você vai tomar poke. Use Second Wind e procure o E na parede quando ele errar o posicionamento.",
-             h("j") and "Ele vence all-ins longos. Faça trocas curtas (Q, pegar o escudo da passiva) e saia.",
-             h("a") and "Ele empilha armadura, e o seu dano físico cai bastante.",
-             h("e") and "Ele é fraco no early. Pressione cedo com o E na parede."]
+        L = [h("d") and f"O W da Poppy trava as dashes de {nome}. Sem elas, ela fica sem lane.",
+             rng and "Ele é range e vai te dar poke. Vai de Second Wind e espera ele errar a posição pra dar o E na parede.",
+             h("j") and "No all-in longo ele ganha. Troca curto (Q, pega o escudo da passiva) e sai.",
+             h("a") and "Ele faz armadura e o seu dano físico some.",
+             h("e") and "Ele é fraco no começo. Pressiona cedo com o E na parede."]
     elif c == "Ornn":
-        L = [h("t") and "Dano verdadeiro ou de %HP ignora a resistência que o Ornn acumula, e o matchup piora conforme o jogo avança.",
+        L = [h("t") and "O dano dele ignora a resistência que o Ornn junta, e isso piora com o tempo.",
              rng and "O W (Bellows Breath) dá escudo e deixa o alvo frágil. Troque com W e use a pilastra do Q para se proteger.",
-             h("j") and "Troque curto com Q e E na pilastra. Não fique em all-in longo.",
-             h("e") and "Nenhum dos dois pune cedo. Você ganha nos itens melhorados e no R para o time.",
-             (not h("t")) and "Lane estável: farme, pegue os upgrades de itens grátis e seja o engage do time no meio do jogo."]
+             h("j") and "Troca curto com Q e E na pilastra. Nada de all-in longo.",
+             h("e") and "Ninguém pune cedo. Você ganha depois, com os itens melhorados e o R pro time.",
+             (not h("t")) and "Lane tranquila: farma, pega os upgrades de graça e vira o engage do time no meio do jogo."]
     elif c == "Volibear":
-        L = [rng and "Ele te kita. Use Phase Rush para grudar e só entre com o Q depois que ele gastar o dash ou o escape.",
-             h("e") and "Ele é fraco no early. No nível 2 ou 3, Q e W costumam vencer a troca, e dá para jogar de Ignite.",
-             (h("d") and not h("r")) and "Ele tem mobilidade. Guarde o Q para quando ele vier até você.",
-             h("t") and "Ele derrete tanques. Priorize vida e dano em vez de só resistência.",
-             (h("a") or h("s")) and "Contra tanque ou sustain, o Voli perde força no late. Ganhe vantagem cedo e vá para o mapa."]
+        L = [rng and "Ele te kita. Vai de Phase Rush e só entra de Q depois que ele gastar o dash.",
+             h("e") and "Ele é fraco no começo. No nível 2 ou 3, Q e W ganham a troca, e dá pra ir de Incendiar.",
+             (h("d") and not h("r")) and "Ele se mexe muito. Guarda o Q pra quando ele vier em você.",
+             h("t") and "Ele derrete tanque. Faz vida e dano, não só resistência.",
+             (h("a") or h("s")) and "Contra tanque ou cura o Voli cai no late. Ganha a lane cedo e roda pro mapa."]
     else:
         L = [h("c") and "O W (Feral Scream) silencia e corta o combo e as dashes dele.",
-             rng and "Você vai tomar poke. Use Phase Rush, zoneie com o Q e farme com a passiva para manter a vida.",
-             h("t") and "Dano verdadeiro ou de %HP faz a sua vida acumulada valer menos. Não monte só vida.",
-             h("a") and "Ele empilha armadura, mas o seu dano é mágico, então isso não te afeta.",
-             h("j") and "Ele tem all-in forte. Use o Q para afastar e evite troca longa antes de ter itens."]
+             rng and "Você vai tomar poke. Phase Rush, zona com o Q e farma com a passiva pra segurar a vida.",
+             h("t") and "O dano dele come vida em porcentagem. Não faz só vida.",
+             h("a") and "Ele faz armadura, mas seu dano é mágico, então tanto faz.",
+             h("j") and "O all-in dele é forte. Usa o Q pra afastar e evita troca longa antes dos itens."]
     return [x for x in L if x]
 
 
@@ -200,37 +200,37 @@ def _heuristica(cand, inimigo):
     kc, ke = norm(cand), norm(inimigo)
     if kc in POOL_N and ke in NOTA_N and c["name"] in ("Poppy", "Ornn", "Volibear", "Cho'Gath"):
         i = ["Poppy", "Ornn", "Volibear", "Cho'Gath"].index(c["name"])
-        mot = _porque_pool(c["name"], e) or ["Matchup sem grandes vantagens mecânicas: ganha quem farmar melhor e usar melhor o teleporte."]
+        mot = _porque_pool(c["name"], e) or ["Nenhum dos dois tem vantagem clara. Ganha quem farmar mais e usar melhor o teleporte."]
         return float(NOTA_N[ke][i]), mot
     v, mot = 0.0, []
     if kc in COUNTER_N.get(ke, ()):
         v += 0.8; mot.append(f"Counter conhecido de {e['name']}.")
     if "x" in ct and "d" in et:
-        v += 1.2; mot.append(f"{c['name']} anula dashes, e {e['name']} depende delas.")
+        v += 1.2; mot.append(f"{c['name']} trava dashes, e {e['name']} vive delas.")
     if "m" in ct and "c" in et:
         v += 1.0; mot.append(f"O silêncio de {c['name']} corta o combo de {e['name']}.")
     if "t" in et and "f" in ct:
-        v -= 1.0; mot.append(f"{e['name']} dá dano verdadeiro ou de %HP, o que é ruim para tanques.")
+        v -= 1.0; mot.append(f"{e['name']} tem dano que fura tanque.")
     if "t" in ct and "f" in et:
-        v += 0.8; mot.append(f"Seu dano verdadeiro ou de %HP é bom contra um tanque como {e['name']}.")
+        v += 0.8; mot.append(f"Seu dano fura tanque, e {e['name']} é tanque.")
     if "r" in et and "r" not in ct:
         if "d" in ct:
-            v -= 0.4; mot.append(f"{e['name']} é range, mas você tem como encurtar a distância.")
+            v -= 0.4; mot.append(f"{e['name']} é range, mas você tem como chegar nele.")
         else:
-            v -= 1.0; mot.append(f"{e['name']} é range e vai te dar poke e kitar, e você não tem como encurtar a distância.")
+            v -= 1.0; mot.append(f"{e['name']} é range, vai te dar poke e kitar, e você não tem como chegar nele.")
     if "r" in ct and "r" not in et:
         if "d" in et:
-            v += 0.3; mot.append("Você é range, mas ele tem dashes para te alcançar.")
+            v += 0.3; mot.append("Você é range, mas ele tem dash pra te alcançar.")
         else:
-            v += 0.7; mot.append("Você é range contra um melee sem mobilidade e controla a lane com poke.")
+            v += 0.7; mot.append("Você é range contra melee parado. A lane é sua no poke.")
     if "a" in et and c["dmg"] == "AD" and "t" not in ct:
-        v -= 0.8; mot.append(f"{e['name']} acumula armadura, o que reduz muito o seu dano físico.")
+        v -= 0.8; mot.append(f"{e['name']} faz armadura e corta seu dano físico.")
     if "e" in et and ("l" in ct or "j" in ct):
-        v += 0.8; mot.append(f"{e['name']} é fraco no early, e você consegue punir.")
+        v += 0.8; mot.append(f"{e['name']} é fraco no começo e dá pra punir.")
     if "e" in ct and "l" in et:
-        v -= 0.6; mot.append(f"Você escala, e {e['name']} é forte no early: jogue seguro até ter itens.")
+        v -= 0.6; mot.append(f"{e['name']} é forte no começo e você escala. Joga seguro até ter itens.")
     if not mot:
-        mot.append("Matchup sem grandes vantagens claras: ganha quem farmar e usar melhor o mapa.")
+        mot.append("Nenhum dos dois tem vantagem clara. Ganha quem farmar mais e jogar melhor o mapa.")
     return max(-2.0, min(2.0, v)), mot
 
 
@@ -248,7 +248,7 @@ def matchup(cand, inimigo):
             w = j / (j + 40)
             h = w * d + (1 - w) * h
             dados = (j, v)
-            mot = [f"No {fonte_stats().split(',')[0]}: {v / j:.0%} de vitória em {j} jogos contra {info(inimigo)['name']} (Diamante+)."] + mot
+            mot = [f"Em Diamante+ neste patch: {v / j:.0%} de vitória em {j} jogos contra {info(inimigo)['name']}."] + mot
     return max(-2.0, min(2.0, h)), mot, dados
 
 
@@ -278,7 +278,7 @@ def recomendar(estado, top_n=8):
             base, mot, dados = matchup(c, rival)
         else:
             base = 0.6 if "b" in ci["tags"] else 0.0
-            if base: mot.append("Pick seguro para escolher sem saber o adversário (blind).")
+            if base: mot.append("Dá pra pegar sem saber o rival (blind).")
         extra = 0.0
         st = _st(c)
         if st and st["jogos"] >= 30:
@@ -286,27 +286,27 @@ def recomendar(estado, top_n=8):
             b = max(-0.3, min(0.3, (wr - 0.5) * 10))
             extra += b
             if abs(b) >= 0.1:
-                mot.append(f"Está {'forte' if b > 0 else 'fraco'} no patch: {st['vitorias'] / st['jogos']:.1%} de vitória no top em {st['jogos']} jogos.")
+                mot.append(f"Tá {'forte' if b > 0 else 'fraco'} no patch: {st['vitorias'] / st['jogos']:.1%} de vitória no top em {st['jogos']} jogos.")
         share = _top_share(c)
         if share is not None:
             if share < 0.05:
-                extra -= 0.4; mot.append("Quase ninguém joga ele no top neste patch.")
+                extra -= 0.4; mot.append("Quase ninguém joga ele no top nesse patch.")
         elif ci["roles"][:1] != ["t"]:
-            extra -= 0.4; mot.append("É mais comum em outra rota: pick fora do padrão no top.")
+            extra -= 0.4; mot.append("É mais de outra rota. No top é pick fora do padrão.")
         if "ap" in precisa and ci["dmg"] in ("AP", "MX"):
             extra += 0.6 if ci["dmg"] == "AP" else 0.3
-            mot.append("Seu time está com pouco dano mágico, e este campeão equilibra.")
+            mot.append("Seu time tá sem dano mágico e ele resolve isso.")
         if "ad" in precisa and ci["dmg"] in ("AD", "MX"):
-            extra += 0.4; mot.append("Seu time está com pouco dano físico.")
+            extra += 0.4; mot.append("Seu time tá sem dano físico.")
         if "front" in precisa and "f" in ci["tags"]:
-            extra += 0.6; mot.append("Seu time não tem frontline, e você seria o tanque.")
+            extra += 0.6; mot.append("Seu time não tem tanque. Você seria a frente.")
         if "engage" in precisa and "g" in ci["tags"]:
-            extra += 0.4; mot.append("Seu time não tem engage, e você dá iniciação.")
+            extra += 0.4; mot.append("Seu time não tem quem inicie a luta. Ele inicia.")
         if i["dash"] >= 3 and "x" in ci["tags"]:
-            extra += 0.4; mot.append("O time inimigo tem muitas dashes, e a Poppy anula todas.")
+            extra += 0.4; mot.append("O time deles tem dash pra todo lado, e a Poppy trava tudo.")
         fam = 0.0
         if k in POOL_N:
-            fam += 0.5; mot.append("Está na sua pool: você joga melhor com ele.")
+            fam += 0.5; mot.append("Tá na sua pool.")
         pts = maestria.get(k, 0)
         if pts > 20000:
             fam += min(0.4, math.log10(pts / 20000 + 1) * 0.4)
@@ -316,10 +316,10 @@ def recomendar(estado, top_n=8):
                     "motivos": mot, "pool": k in POOL_N})
     res.sort(key=lambda r: (-r["nota"], not r["pool"]))
     notas_time = []
-    if "ap" in precisa: notas_time.append("Seu time está quase todo AD: dano mágico no top ajuda.")
-    if "ad" in precisa: notas_time.append("Seu time está quase todo AP: dano físico no top ajuda.")
-    if "front" in precisa: notas_time.append("Ninguém no seu time é tanque até agora.")
-    if "engage" in precisa: notas_time.append("Falta engage no seu time.")
+    if "ap" in precisa: notas_time.append("Seu time tá quase todo físico. Dano mágico no top ajuda.")
+    if "ad" in precisa: notas_time.append("Seu time tá quase todo mágico. Dano físico no top ajuda.")
+    if "front" in precisa: notas_time.append("Ninguém do seu time é tanque até agora.")
+    if "engage" in precisa: notas_time.append("Falta quem inicie luta no seu time.")
     return {"rival": rival, "lista": res[:top_n], "time": notas_time, "perfil_inimigo": i}
 
 
@@ -379,14 +379,14 @@ def _runas_dados(campeao, rival):
             ks_bom = max(kv, key=lambda k: _enc(kv[k][0], kv[k][1]))
             j, v = kv[ks_bom]
             if any(p["perks"][0] == ks_bom for p in usaveis):
-                extra = f" Contra {info(rival)['name']}, {nome_runa(ks_bom)} venceu {v / j:.0%} em {j} jogos."
+                extra = f" Contra {info(rival)['name']}, {nome_runa(ks_bom)} ganhou {v / j:.0%} em {j} jogos."
             else:
                 ks_bom = None
     if ks_bom:
         usaveis = [p for p in usaveis if p["perks"][0] == ks_bom]
     melhor = max(usaveis, key=lambda p: _enc(p["jogos"], p["vitorias"], k=30))
-    mot = (f"Página com melhor resultado entre as mais usadas no {fonte_stats().split(',')[0]}: "
-           f"{melhor['vitorias'] / melhor['jogos']:.0%} de vitória em {melhor['jogos']} jogos." + extra)
+    mot = (f"A página que mais ganha entre as mais usadas em Diamante+: "
+           f"{melhor['vitorias'] / melhor['jogos']:.0%} em {melhor['jogos']} jogos." + extra)
     return _montar(melhor["estilo1"], melhor["estilo2"], melhor["perks"], mot, "dados")
 
 
@@ -408,27 +408,27 @@ def runas(campeao, rival):
                        ["Nimbus Cloak", "Celerity", "Waterwalking" if nome == "Volibear" else "Scorch"],
                        "Determinação", ["Second Wind", "Unflinching"],
                        ["Velocidade de ataque" if nome == "Volibear" else "Aceleração de habilidade", "Força adaptativa", "Vida"],
-                       "Phase Rush te dá velocidade para alcançar um campeão que kita, o que Grasp não faz.")
+                       "Phase Rush te dá velocidade pra grudar em quem kita. Grasp não faz isso.")
     if nome == "Poppy":
         sec = ("Inspiração", ["Biscuit Delivery", "Cosmic Insight"]) if rng else ("Precisão", ["Triumph", "Legend: Alacrity"])
         return _pagina("Grasp of the Undying", "Determinação", tanque, sec[0], sec[1],
                        ["Força adaptativa", "Força adaptativa", f3],
-                       "Grasp recompensa as trocas curtas da Poppy. " + ("Biscoitos e Second Wind ajudam a aguentar o poke." if rng else "Triumph dá sobrevivência nas lutas."))
+                       "Grasp combina com as trocas curtas da Poppy. " + ("Biscoito e Second Wind seguram o poke." if rng else "Triumph te segura vivo nas lutas."))
     if nome == "Volibear":
         return _pagina("Grasp of the Undying", "Determinação", tanque, "Precisão", ["Triumph", "Legend: Alacrity"],
-                       ["Velocidade de ataque", "Força adaptativa", f3], "Grasp dá trocas fortes no early, e Alacrity acelera a passiva.")
+                       ["Velocidade de ataque", "Força adaptativa", f3], "Grasp ganha as trocas do começo, e Alacrity acelera a passiva.")
     if "f" in c["tags"] or nome in ("Ornn", "Cho'Gath"):
         return _pagina("Grasp of the Undying", "Determinação", tanque, "Inspiração", ["Biscuit Delivery", "Cosmic Insight"],
                        ["Aceleração de habilidade", "Força adaptativa", f3],
-                       "Grasp e Demolish combinam com trocas curtas e pressão de torre. Inspiração dá sustain e recarga.")
+                       "Grasp e Demolish pra troca curta e pressão de torre. Inspiração dá vida e recarga.")
     if "r" in c["tags"] and c["dmg"] == "AP":
         return _pagina("Arcane Comet", "Feitiçaria", ["Manaflow Band", "Transcendence", "Scorch"], "Determinação",
                        ["Second Wind", "Unflinching"], ["Aceleração de habilidade", "Força adaptativa", f3],
-                       "Comet recompensa o poke de longe. Second Wind te mantém na lane. (Página genérica: rode o coletor para usar a do patch.)")
+                       "Comet pro poke de longe e Second Wind pra ficar na lane. Página genérica: com partidas baixadas, vem a do patch.")
     if "r" in c["tags"]:
         return _pagina("Press the Attack", "Precisão", ["Triumph", "Legend: Alacrity", "Last Stand"], "Determinação",
                        ["Second Wind", "Overgrowth"], ["Velocidade de ataque", "Força adaptativa", f3],
-                       "PTA ganha trocas de ataque básico na lane. (Página genérica: rode o coletor para usar a do patch.)")
+                       "PTA ganha troca de ataque básico. Página genérica: com partidas baixadas, vem a do patch.")
     return _pagina("Conqueror", "Precisão", ["Triumph", "Legend: Alacrity", "Last Stand"], "Determinação",
                    ["Bone Plating" if burst else "Second Wind", "Overgrowth"],
                    ["Força adaptativa" if c["dmg"] != "AP" else "Aceleração de habilidade", "Força adaptativa", f3],
@@ -448,11 +448,11 @@ def feiticos(campeao, rival):
         f = st["feiticos"][0]
         par = sorted(f["par"], key=lambda x: x != 4)
         return par, " + ".join(_FEIT_PT.get(x, str(x)) for x in par), \
-            f"Dupla mais usada no patch: {f['jogos'] / st['jogos']:.0%} dos jogos, {f['vitorias'] / f['jogos']:.0%} de vitória."
+            f"A dupla mais usada no patch: aparece em {f['jogos'] / st['jogos']:.0%} dos jogos e ganha {f['vitorias'] / f['jogos']:.0%}."
     c = info(campeao); e = info(rival) if rival else {"tags": set()}
     if ("l" in c["tags"] or c["name"] == "Volibear") and "e" in e["tags"]:
-        return [4, 14], "Flash + Incendiar", f"{rival} é fraco no early: Incendiar ajuda a transformar vantagem em abate."
-    return [4, 12], "Flash + Teleporte", "Teleporte deixa você jogar no mapa e voltar para a lane sem perder farm."
+        return [4, 14], "Flash + Incendiar", f"{rival} é fraco no começo. Incendiar transforma a vantagem em abate."
+    return [4, 12], "Flash + Teleporte", "Com Teleporte você joga no mapa e volta pra lane sem perder farm."
 
 
 # ---------------------------------------------------------------- build
@@ -483,14 +483,14 @@ def build(campeao, perfil_inimigo, rival):
     linhas.append(("Início", inicio))
 
     if i["ap"] / tot >= 0.6 or i["cc"] >= 2:
-        botas, mb = _it("Mercury's Treads"), "time inimigo com muito dano mágico ou CC"
+        botas, mb = _it("Mercury's Treads"), "eles têm muito dano mágico ou controle"
     elif i["ad"] / tot >= 0.6:
-        botas, mb = _it("Plated Steelcaps"), "time inimigo quase todo AD"
+        botas, mb = _it("Plated Steelcaps"), "eles são quase todos físicos"
     elif usa_dados and st.get("botas"):
         b = st["botas"][0]
         botas, mb = PATCH.itens.get(b["id"], {}).get("nome", str(b["id"])), "a mais usada no patch"
     else:
-        botas, mb = _it("Plated Steelcaps") + " ou " + _it("Mercury's Treads"), "decida pelo maior dano inimigo"
+        botas, mb = _it("Plated Steelcaps") + " ou " + _it("Mercury's Treads"), "escolhe pelo dano que mais te bate"
     linhas.append(("Botas", f"{botas} ({mb})"))
 
     if usa_dados:
@@ -504,10 +504,15 @@ def build(campeao, perfil_inimigo, rival):
         elif "f" in c["tags"]:
             nucleo = [primeiro, _it("Unending Despair"), _it("Jak'Sho, The Protean")]
         elif c["dmg"] == "AP":
-            nucleo = [_it("Liandry's Torment") + " ou " + _it("Riftmaker"), _it("Zhonya's Hourglass"), "(rode o coletor para ver o núcleo do patch)"]
+            nucleo = [_it("Liandry's Torment") + " ou " + _it("Riftmaker"), _it("Zhonya's Hourglass")]
         else:
-            nucleo = [f"{_it('Black Cleaver')} ou {_it('Trinity Force')}", _it("Sterak's Gage"), "(rode o coletor para ver o núcleo do patch)"]
+            nucleo = [f"{_it('Black Cleaver')} ou {_it('Trinity Force')}", _it("Sterak's Gage")]
         linhas.append(("Núcleo", " → ".join(nucleo)))
+
+    contra = itens_contra(campeao, rival)
+    if contra:
+        txt = ", ".join(f"{PATCH.itens[i]['nome']} ({v / j:.0%} em {j})" for i, j, v in contra)
+        linhas.append(("Contra o rival", f"Quem mais ganhou contra {info(rival)['name']} fez: {txt}"))
 
     sit = []
     if i["ap"] / tot >= 0.5:
@@ -528,3 +533,521 @@ def build(campeao, perfil_inimigo, rival):
 
 def dica(rival):
     return DICA_N.get(norm(rival or ""), "")
+
+
+# ---------------------------------------------------------------- partida ao vivo
+
+ANTICURA = {"Thornmail", "Bramble Vest", "Executioner's Calling", "Mortal Reminder", "Chempunk Chainsword",
+            "Oblivion Orb", "Morellonomicon"}
+
+
+def _iid(nome_en):
+    return PATCH.item_id_por_en.get(nome_en) if PATCH else None
+
+
+def _arvore(iid, prof=3):
+    """Componentes de um item (com os componentes dos componentes)."""
+    out = []
+    for c in (PATCH.itens.get(iid) or {}).get("de", []):
+        out.append(c)
+        if prof > 1:
+            out += _arvore(c, prof - 1)
+    return out
+
+
+def _nucleo_ids(campeao, perfil):
+    """Ids do núcleo da build: o do patch (estatísticas) ou o da base de conhecimento."""
+    st = _st(campeao)
+    if st and st.get("itens"):
+        return [x["id"] for x in st["itens"][:4]]
+    c = info(campeao)
+    primeiro = "Hollow Radiance" if perfil["ap"] > perfil["ad"] else "Sunfire Aegis"
+    if c["name"] in BUILDS:
+        nomes = [primeiro if x == "@PRIMEIRO" else x for x in BUILDS[c["name"]]]
+    elif "f" in c["tags"]:
+        nomes = [primeiro, "Unending Despair", "Jak'Sho, The Protean"]
+    elif c["dmg"] == "AP":
+        nomes = ["Liandry's Torment", "Zhonya's Hourglass", "Rabadon's Deathcap"]
+    else:
+        nomes = ["Black Cleaver", "Sterak's Gage", "Death's Dance"]
+    return [i for i in (_iid(n) for n in nomes) if i]
+
+
+def itens_contra(campeao, rival, n=3):
+    """Itens que mais venceram com o campeão contra esse rival: [(id, jogos, vitórias)]. Precisa de 15+ jogos."""
+    st, eid = _st(campeao), _cid(rival) if rival else None
+    if not st or not eid or not PATCH:
+        return []
+    d = st.get("itens_vs", {}).get(str(eid))
+    j_mu = (st.get("vs", {}).get(str(eid)) or [0, 0])[0]
+    if not d or j_mu < 15:
+        return []
+    minimo = max(4, int(0.15 * j_mu))
+    ok = [(int(i), j, v) for i, (j, v) in d.items() if j >= minimo and int(i) in PATCH.itens]
+    ok.sort(key=lambda x: -_enc(x[1], x[2], k=10))
+    return ok[:n]
+
+
+def numeros(campeao, rival=None):
+    """Winrates reais para mostrar na tela: geral no top e no matchup. (jogos, vitórias) ou None."""
+    st = _st(campeao)
+    geral = (st["jogos"], st["vitorias"]) if st and st["jogos"] >= 20 else None
+    mu = None
+    if st and rival and _cid(rival):
+        x = st.get("vs", {}).get(str(_cid(rival)))
+        if x and x[0] >= 8:
+            mu = tuple(x)
+    return {"geral": geral, "mu": mu}
+
+
+def resumo_time(nomes):
+    """Frases curtas sobre um time: dano, tanque, engage, cura."""
+    if not nomes:
+        return []
+    p = analisar_times([], nomes)[1]
+    tot = (p["ad"] + p["ap"]) or 1
+    out = []
+    if p["ap"] / tot >= 0.65:
+        out.append("dano quase todo mágico")
+    elif p["ad"] / tot >= 0.65:
+        out.append("dano quase todo físico")
+    else:
+        out.append("dano misto")
+    tanques = [n for n in nomes if "f" in info(n)["tags"]]
+    out.append("tanque: " + (", ".join(tanques) if tanques else "ninguém"))
+    eng = [n for n in nomes if "g" in info(n)["tags"] and n not in tanques]
+    if eng or tanques:
+        out.append("engage: " + ", ".join((eng + [t for t in tanques if "g" in info(t)["tags"]])[:2] or ["pouco"]))
+    else:
+        out.append("sem engage")
+    cura = [n for n in nomes if "s" in info(n)["tags"]]
+    if len(cura) >= 2:
+        out.append("curam muito: " + ", ".join(cura[:3]))
+    return out
+
+
+def _valor(j):
+    """Ouro gasto em itens (dá para ver no TAB)."""
+    return sum((PATCH.itens.get(i) or {}).get("preco", 0) for i in j["itens"]) if PATCH else 0
+
+
+def item_visivel(iid):
+    """Itens que valem mostrar: sem poção, sem ward e sem trinket."""
+    x = (PATCH.itens.get(iid) or {}) if PATCH else {}
+    return bool(x) and not set(x.get("tags", [])) & {"Consumable", "Trinket"}
+
+
+def stats_item(campeao, iid, rival=None):
+    """Números de um item com esse campeão: geral (jogos, vitórias, % dos jogos em que aparece) e contra o rival."""
+    st = _st(campeao)
+    if not st:
+        return {"geral": None, "vs": None}
+    x = next((x for x in st.get("itens", []) + st.get("botas", []) if x["id"] == iid), None)
+    geral = (x["jogos"], x["vitorias"], x["jogos"] / st["jogos"]) if x and x["jogos"] >= 5 else None
+    vs = None
+    eid = _cid(rival) if rival else None
+    if eid:
+        y = (st.get("itens_vs", {}).get(str(eid)) or {}).get(str(iid))
+        if y and y[0] >= 4:
+            vs = tuple(y)
+    return {"geral": geral, "vs": vs}
+
+
+def tabela_itens(campeao, rival=None):
+    """Linhas para a aba Itens: [(id, jogos, vitórias, % dos jogos)] do núcleo e das botas, e os melhores contra o rival."""
+    st = _st(campeao)
+    if not st or not PATCH:
+        return None
+    tot = st["jogos"] or 1
+    linha = lambda x: (x["id"], x["jogos"], x["vitorias"], x["jogos"] / tot)
+    return {"jogos": st["jogos"],
+            "nucleo": [linha(x) for x in st.get("itens", [])[:6] if x["id"] in PATCH.itens],
+            "botas": [linha(x) for x in st.get("botas", [])[:3] if x["id"] in PATCH.itens],
+            "contra": itens_contra(campeao, rival, 4) if rival else []}
+
+
+def _dano_de(e):
+    """Quanto de dano mágico e físico um inimigo está causando: o kit cresce com o nível e os itens somam o preço."""
+    d = info(e["campeao"])["dmg"]
+    kit = 120 * max(e.get("nivel", 1), 1)
+    ap = kit if d == "AP" else kit / 2 if d == "MX" else 0
+    ad = kit - ap
+    cura = crit = False
+    for i in e["itens"]:
+        x = PATCH.itens.get(i)
+        if not x:
+            continue
+        t = set(x["tags"])
+        if "SpellDamage" in t:
+            ap += x["preco"]
+        elif t & {"Damage", "CriticalStrike", "AttackSpeed"}:
+            ad += x["preco"]
+        # roubo de vida em item de verdade (o Doran também tem a tag, mas não faz ninguém "curar muito")
+        cura = cura or (bool(t & {"LifeSteal", "SpellVamp"}) and x["preco"] >= 1000)
+        crit = crit or "CriticalStrike" in t
+    peso = 1 + 0.15 * max(e["abates"] - e["mortes"], 0)       # quem está forte pesa mais
+    return ap * peso, ad * peso, cura or "s" in info(e["campeao"])["tags"], crit
+
+
+def _defesas(itens):
+    """Ouro que você já tem em armadura e em resistência mágica (itens e componentes)."""
+    ar = mr = 0
+    for i in itens:
+        x = PATCH.itens.get(i) or {}
+        t = set(x.get("tags", []))
+        if "Armor" in t:
+            ar += x.get("preco", 0)
+        if "SpellBlock" in t or "MagicResist" in t:
+            mr += x.get("preco", 0)
+    return ar, mr
+
+
+# ------------------------------------------------------------------ sinergia entre itens e com a runa
+# O que cada runa principal aproveita, lido dos atributos do item (item.json -> stats).
+_SEG = (8008, 8005, 8021)          # Ritmo Fatal, Pressione o Ataque, Agilidade nos Pés
+_EXPLOSAO = (8112, 8128, 8369, 8229)
+
+
+def _runa_e_item(ks, x):
+    """(bônus, frase) de quanto um item alimenta a runa principal. Sem relação: (0, '')."""
+    st, tags = x.get("stats", {}), set(x.get("tags", []))
+    hp, ad, ap = st.get("FlatHPPoolMod", 0), st.get("FlatPhysicalDamageMod", 0), st.get("FlatMagicDamageMod", 0)
+    ar, mr, vel = st.get("FlatArmorMod", 0), st.get("FlatSpellBlockMod", 0), st.get("PercentAttackSpeedMod", 0)
+    r = nome_runa(ks)
+    dano = f"{ad:.0f} de dano" if ad >= ap else f"{ap:.0f} de poder"
+    if ks == 8437 and hp:
+        return 0.6 * min(hp / 500, 1), f"dá {hp:.0f} de vida, e {r} cresce com a sua vida máxima"
+    if ks == 8439 and ar + mr:
+        res = " e ".join(t for t in (f"{ar:.0f} de armadura" if ar else "", f"{mr:.0f} de resistência mágica" if mr else "") if t)
+        return 0.6 * min((ar + mr) / 60, 1), f"dá {res}, e {r} cresce com as suas resistências"
+    if ks == 8010 and (ad or ap):
+        cura = st.get("PercentLifeStealMod") or tags & {"LifeSteal", "SpellVamp"}
+        return (0.3 * min(max(ad, ap) / 50, 1) + 0.3 * bool(cura),
+                f"dá {dano}" + (" e cura" if cura else "") + f", e {r} rende em luta longa")
+    if ks in _SEG and vel:
+        return 0.6 * min(vel / 0.35, 1), f"dá {vel:.0%} de velocidade de ataque, e {r} carrega batendo"
+    if ks in _EXPLOSAO and (ad or ap):
+        return 0.5 * min(max(ad, ap) / 60, 1), f"dá {dano}, e {r} vale mais com dano de explosão"
+    if ks == 8230 and "AbilityHaste" in tags:
+        return 0.4, f"tem aceleração, e {r} ativa mais vezes"
+    if ks == 8351 and "Slow" in tags:
+        return 0.4, f"tem lentidão, que soma com {r}"
+    return 0, ""
+
+
+# itens que fazem sentido em cada estilo de build (sem estatísticas, a sinergia escolhe entre eles)
+ESTILOS = {
+    "ad": ["Black Cleaver", "Sterak's Gage", "Death's Dance", "Sundered Sky", "Trinity Force", "Eclipse", "Hullbreaker",
+           "Titanic Hydra", "Spear of Shojin", "Maw of Malmortius", "Wit's End", "Blade of The Ruined King",
+           "Ravenous Hydra", "Overlord's Bloodmail", "Experimental Hexplate", "Stridebreaker", "Iceborn Gauntlet"],
+    "ap": ["Liandry's Torment", "Riftmaker", "Zhonya's Hourglass", "Rabadon's Deathcap", "Nashor's Tooth",
+           "Rylai's Crystal Scepter", "Cosmic Drive", "Hextech Rocketbelt", "Void Staff", "Hollow Radiance"],
+    "tanque": ["Sunfire Aegis", "Hollow Radiance", "Unending Despair", "Jak'Sho, The Protean", "Thornmail",
+               "Randuin's Omen", "Frozen Heart", "Kaenic Rookern", "Force of Nature", "Spirit Visage",
+               "Warmog's Armor", "Heartsteel", "Abyssal Mask", "Iceborn Gauntlet"],
+}
+_UNICOS = (3057, 3077)  # Sheen e Tiamat: não dá pra ter dois itens com o mesmo passivo
+
+
+def _estilo_item(iid):
+    x = PATCH.itens.get(iid) or {}
+    t = set(x.get("tags", []))
+    if "SpellDamage" in t:
+        return "ap"
+    if t & {"Damage", "AttackSpeed", "CriticalStrike"}:
+        return "ad"
+    if t & {"Health", "Armor", "SpellBlock", "MagicResist"}:
+        return "tanque"
+    return None
+
+
+def estilo_build(campeao, ids):
+    """ad, ap ou tanque, pelo ouro que você já pôs em cada tipo de item (sem itens: pelo campeão)."""
+    soma = {"ad": 0, "ap": 0, "tanque": 0}
+    for i in ids:
+        e = _estilo_item(i)
+        if e and (PATCH.itens.get(i) or {}).get("lendario"):
+            soma[e] += PATCH.itens[i]["preco"]
+    if any(soma.values()):
+        return max(soma, key=soma.get)
+    c = info(campeao)
+    return "tanque" if "f" in c["tags"] or c["name"] in BUILDS else "ap" if c["dmg"] == "AP" else "ad"
+
+
+def _par(st, a, b):
+    k = f"{min(a, b)}-{max(a, b)}"
+    return (st or {}).get("pares", {}).get(k)
+
+
+def _unico(iid):
+    arv = set(_arvore(iid))
+    return next((u for u in _UNICOS if u in arv), None)
+
+
+def nota_sinergia(campeao, iid, base, keystone=None, estilo=None):
+    """Quanto um item combina com os itens da base (os seus) e com a runa principal.
+    Retorna (nota, motivos, par) — par = (jogos, vitórias, item da base) da melhor dupla nos dados."""
+    it = PATCH.itens
+    x = it.get(iid)
+    if not x:
+        return -9, [], None
+    st = _st(campeao)
+    estilo = estilo or estilo_build(campeao, base)
+    tags = set(x["tags"])
+    nota, motivos, par = 0.0, [], None
+    g = next((y for y in (st or {}).get("itens", []) if y["id"] == iid), None)
+    wr_b = _enc(g["jogos"], g["vitorias"], k=15) if g else 0.5
+    # 1) dados: quem fez os dois juntos
+    lend = [b for b in base if (it.get(b) or {}).get("lendario") and b != iid]
+    melhor = None
+    for b in lend:
+        p = _par(st, iid, b)
+        if not p or p[0] < 6:
+            continue
+        jb = next((y["jogos"] for y in st.get("itens", []) if y["id"] == b), 0)
+        juntos = p[0] / jb if jb else 0
+        lift = _enc(p[0], p[1], k=15, base=wr_b) - wr_b
+        n = lift * 10 + juntos
+        if melhor is None or n > melhor[0]:
+            melhor = (n, p, b, juntos, lift)
+    if melhor:
+        n, p, b, juntos, lift = melhor
+        nota += n
+        par = (p[0], p[1], b)
+        frase = f"Vai junto com {it[b]['nome']}: {juntos:.0%} de quem faz {it[b]['nome']} faz esse também"
+        if p[0] >= 15 and abs(lift) >= 0.02:
+            frase += f", e ganha {'mais' if lift > 0 else 'menos'} quando faz os dois"
+        motivos.append(frase + ".")
+    # 2) runa principal: o que o item dá pra ela e o que os dados dizem
+    if keystone:
+        d = ((st or {}).get("itens_ks", {}).get(str(keystone)) or {}).get(str(iid))
+        if d and d[0] >= 10:
+            nota += (_enc(d[0], d[1], k=15, base=wr_b) - wr_b) * 10
+        bonus, frase = _runa_e_item(keystone, x)
+        if bonus > 0.1:
+            nota += bonus
+            motivos.append("Pra runa: " + frase + ".")
+    # 3) o que o pessoal faz com esse campeão
+    if g and st and st["jogos"] >= 20:
+        uso = g["jogos"] / st["jogos"]
+        nota += 0.8 * uso
+        if g["jogos"] >= 15:
+            nota += (wr_b - _enc(st["jogos"], st["vitorias"], k=15)) * 5
+        if uso >= 0.15:
+            motivos.append(f"{uso:.0%} dos {info(campeao)['name']} no top fazem esse.")
+    # 4) mesmo estilo de build; e bruiser sem vida ainda precisa de vida
+    e = _estilo_item(iid)
+    if e == estilo:
+        nota += 0.3
+    elif e and not (estilo == "tanque" and e == "ap" and tags & {"Health"}):
+        nota -= 0.6
+    hp_base = sum(it[b].get("stats", {}).get("FlatHPPoolMod", 0) for b in lend)
+    if estilo in ("ad", "ap") and lend and hp_base < 300 and x.get("stats", {}).get("FlatHPPoolMod", 0) >= 300:
+        nota += 0.3
+        motivos.append("Você ainda não tem vida nos itens, e quem luta corpo a corpo precisa durar na troca.")
+    # 5) passivo repetido (duas Hidras, dois itens de Sheen) não soma
+    u = _unico(iid)
+    if u and any(_unico(b) == u for b in lend):
+        nota -= 3
+    return nota, motivos, par
+
+
+def sinergias(campeao, base, keystone=None, n=3, excluir=()):
+    """Os itens que mais combinam com a base (itens que você tem ou vai fazer) e com a runa principal.
+    [{id, nota, motivos, par}] — par = (jogos, vitórias, item) de quem fez os dois juntos."""
+    if not PATCH:
+        return []
+    it = PATCH.itens
+    base = [b for b in base if b in it]
+    estilo = estilo_build(campeao, base)
+    st = _st(campeao)
+    cand = {i for i in (_iid(nm) for nm in ESTILOS[estilo]) if i}
+    cand |= {y["id"] for y in (st or {}).get("itens", [])[:15] if y["jogos"] >= 0.08 * st["jogos"]}
+    cand |= set(_nucleo_ids(campeao, analisar_times([], [])[1]))
+    tenho_arv = set(base)
+    out = []
+    for i in cand - tenho_arv - set(excluir):
+        if not (it.get(i) or {}).get("lendario"):
+            continue
+        nota, mot, par = nota_sinergia(campeao, i, base, keystone, estilo)
+        if mot and nota > 0:
+            out.append({"id": i, "nota": nota, "motivos": mot, "par": par})
+    out.sort(key=lambda d: -d["nota"])
+    return out[:n]
+
+
+def analise_ao_vivo(campeao, jogo, rival_nome=None):
+    """Lê a partida e diz: você está na frente ou atrás, quem está forte, qual o próximo item e por quê.
+    Leva em conta o que você já comprou: item começado, armadura × resistência mágica e o que mais ganha com o campeão.
+
+    jogo: o que ao_vivo.ler() devolve. Retorna None sem dados do patch (os itens precisam do item.json)."""
+    if not PATCH or not jogo or not jogo.get("inimigos"):
+        return None
+    it = PATCH.itens
+    ap = ad = 0.0
+    ameacas, curam, critam = [], [], 0
+    for e in jogo["inimigos"]:
+        e_ap, e_ad, cura, crit = _dano_de(e)
+        ap += e_ap; ad += e_ad
+        critam += crit
+        if cura:
+            curam.append(e["campeao"])
+        ameacas.append({"campeao": e["campeao"], "forca": e_ap + e_ad, "magico": e_ap >= e_ad, "ouro": _valor(e),
+                        "itens": sum(1 for i in e["itens"] if (it.get(i) or {}).get("lendario")),
+                        "abates": e["abates"], "mortes": e["mortes"], "nivel": e.get("nivel", 1)})
+    share_ap = ap / ((ap + ad) or 1)
+    ameacas.sort(key=lambda x: -x["forca"])
+    pior = ameacas[0]
+
+    eu = jogo["meu"]
+    rival = next((e for e in jogo["inimigos"] if e.get("posicao") == "TOP"), None) or \
+        next((e for e in jogo["inimigos"] if e["campeao"] == rival_nome), None)
+    rnome = rival["campeao"] if rival else rival_nome
+    situacao, texto_sit = "parelho", ""
+    if rival:
+        dif = _valor(eu) - _valor(rival) + 350 * (eu.get("nivel", 1) - rival.get("nivel", 1)) \
+            + 300 * ((eu["abates"] - eu["mortes"]) - (rival["abates"] - rival["mortes"]))
+        r = rival["campeao"]
+        if dif >= 1000:
+            situacao, texto_sit = "frente", f"Você tá na frente na lane contra {r}."
+        elif dif <= -1000:
+            situacao, texto_sit = "atras", f"Você tá atrás de {r}. Segura a lane, farma perto da torre e não troca sem a jungle."
+        else:
+            texto_sit = f"Lane parelha contra {r}."
+
+    tenho = set(eu["itens"])
+    ks = eu.get("keystone")
+    nomes_en = {it[i]["nome_en"] for i in tenho if i in it}
+    tem_bota = any((it.get(i) or {}).get("bota") for i in tenho)
+    n_lend = sum(1 for i in tenho if (it.get(i) or {}).get("lendario"))
+    c = info(campeao)
+    tanque = "f" in c["tags"] or c["name"] in BUILDS
+    tempo = jogo.get("tempo", 0)
+    perfil = analisar_times([], [e["campeao"] for e in jogo["inimigos"]])[1]
+    nucleo = _nucleo_ids(campeao, perfil)
+
+    def wr(i):
+        g = stats_item(campeao, i, rnome)["geral"]
+        return _enc(g[0], g[1], k=15) if g and g[0] >= 15 else None
+
+    def melhor(nomes):
+        """Entre itens que resolvem o mesmo problema, o que mais ganha com o seu campeão (sem dados: o primeiro)."""
+        ids = [i for i in (_iid(n) for n in nomes) if i and i not in tenho]
+        if not ids:
+            return None
+        com = [i for i in ids if wr(i) is not None]
+        return max(com, key=wr) if com else ids[0]
+
+    LISTA_MR = (["Kaenic Rookern", "Force of Nature", "Spirit Visage", "Hollow Radiance"] if tanque else
+                ["Banshee's Veil"] if c["dmg"] == "AP" else ["Maw of Malmortius", "Spirit Visage", "Kaenic Rookern"])
+    LISTA_AR = ((["Randuin's Omen", "Thornmail", "Frozen Heart"] if critam >= 2 else
+                 ["Thornmail", "Frozen Heart", "Randuin's Omen", "Sunfire Aegis"]) if tanque else
+                ["Zhonya's Hourglass"] if c["dmg"] == "AP" else ["Death's Dance", "Sterak's Gage"])
+    LISTA_CURA = ["Thornmail"] if tanque else ["Morellonomicon"] if c["dmg"] == "AP" else ["Chempunk Chainsword", "Mortal Reminder"]
+
+    item = porque = None
+    # 1) botas
+    if not tem_bota and (n_lend >= 1 or tempo >= 600):
+        nome = "Mercury's Treads" if share_ap >= 0.55 else "Plated Steelcaps"
+        item = _iid(nome)
+        porque = (f"{share_ap:.0%} do dano deles é mágico, e as Mercúrio ainda dão tenacidade." if share_ap >= 0.55
+                  else f"{1 - share_ap:.0%} do dano deles é físico.")
+    # 2) item já começado: fecha ele primeiro
+    if not item:
+        sensatos = set(nucleo) | {i for i in (_iid(n) for n in LISTA_MR + LISTA_AR + LISTA_CURA) if i}
+        st = _st(campeao)
+        sensatos |= {x["id"] for x in (st or {}).get("itens", [])[:12]}
+        comeco = []
+        for i in sensatos - tenho:
+            if not (it.get(i) or {}).get("lendario"):
+                continue
+            arv = set(_arvore(i))
+            ja = sum(it[x]["preco"] for x in tenho if x in arv and not it[x]["lendario"])
+            if ja >= 400:
+                comeco.append((ja, i))
+        if comeco:
+            ja, item = max(comeco)
+            partes = [it[x]["nome"] for x in tenho if x in set(_arvore(item)) and not it[x]["lendario"]]
+            porque = f"Você já tem {', '.join(partes)}. Fecha {it[item]['nome']} antes de começar outro."
+    # 3) anticura
+    if not item and len(curam) >= 2 and not nomes_en & ANTICURA and (n_lend >= 1 or tempo >= 900):
+        item = melhor(LISTA_CURA)
+        porque = f"{' e '.join(curam[:2])} curam muito. Sem anticura, as lutas longas são deles."
+    # 4) na frente: o problema é o mais forte deles; atrás: aguentar o rival
+    if not item and n_lend >= 1 and situacao == "frente" and pior["campeao"] != rnome:
+        item = melhor(LISTA_MR if pior["magico"] else LISTA_AR)
+        if item:
+            porque = (f"Sua lane tá ganha. Agora quem pode virar o jogo é {pior['campeao']} "
+                      f"({pior['abates']}/{pior['mortes']}), com dano {'mágico' if pior['magico'] else 'físico'}. "
+                      f"Esse item segura esse dano nas lutas.")
+    if not item and situacao == "atras" and rival:
+        r_ap = _dano_de(rival)[0] >= _dano_de(rival)[1]
+        item = melhor(LISTA_MR if r_ap else LISTA_AR)
+        if item:
+            porque = f"{rival['campeao']} tá te matando. Defesa contra o dano {'mágico' if r_ap else 'físico'} dele antes de tudo."
+    # 5) equilibra as suas defesas com o dano deles
+    if not item and (n_lend >= 1 or tempo >= 900):
+        ar, mr = _defesas(tenho)
+        if share_ap >= 0.45 and mr < 0.6 * ar and ar >= 800:
+            item = melhor(LISTA_MR)
+            porque = (f"Você já tem {ar} de ouro em armadura e só {mr} em resistência mágica, "
+                      f"mas {share_ap:.0%} do dano deles é mágico.")
+        elif share_ap <= 0.55 and ar < 0.6 * mr and mr >= 800:
+            item = melhor(LISTA_AR)
+            porque = (f"Você já tem {mr} de ouro em resistência mágica e só {ar} em armadura, "
+                      f"mas {1 - share_ap:.0%} do dano deles é físico.")
+    forte = n_lend >= 1 or share_ap >= 0.7 or share_ap <= 0.3
+    if not item and forte and share_ap >= 0.6:
+        item = melhor(LISTA_MR)
+        porque = f"{share_ap:.0%} do dano deles é mágico" + (f", e {pior['campeao']} é quem mais bate." if pior["magico"] else ".")
+    if not item and forte and share_ap <= 0.4:
+        item = melhor(LISTA_AR)
+        porque = f"{1 - share_ap:.0%} do dano deles é físico" + (" e tem crítico: Randuin corta esse dano." if critam >= 2 and tanque else ".")
+    # 6) núcleo da build: entre os próximos da lista, o que mais combina com o que você já tem e com a sua runa
+    if not item:
+        faltam = [i for i in nucleo if i not in tenho][:3]
+        extra = ""
+        if faltam:
+            # a ordem de quem mais usa pesa (-0,25 por posição); a sinergia pode passar um item na frente
+            notas = [nota_sinergia(campeao, i, list(tenho), ks)[:2] for i in faltam]
+            k = max(range(len(faltam)), key=lambda k: notas[k][0] - 0.25 * k)
+            item, mot = faltam[k], notas[k][1]
+            extra = (" " + mot[0]) if mot and n_lend >= 1 else ""
+        if 0.4 < share_ap < 0.6:
+            porque = "O dano deles tá dividido. Segue a build principal." + extra
+        else:
+            tipo = "mágico" if share_ap >= 0.6 else "físico"
+            porque = (f"Fecha primeiro o item principal. Depois vem defesa contra dano {tipo} "
+                      f"({max(share_ap, 1 - share_ap):.0%} do dano deles)." + extra)
+    if not item:
+        item = melhor(["Warmog's Armor", "Jak'Sho, The Protean"] if tanque else ["Sterak's Gage", "Guardian Angel"])
+        porque = "Build principal fechada. Mais vida pra durar nas lutas."
+
+    # outras opções que também fazem sentido agora, com números
+    candidatos = [i for i in dict.fromkeys(nucleo + [_iid(n) for n in
+                  (LISTA_MR if share_ap >= 0.5 else LISTA_AR) + (LISTA_AR if share_ap >= 0.5 else LISTA_MR)])
+                  if i and i not in tenho and i != item and (it.get(i) or {}).get("lendario")]
+    opcoes = sorted(candidatos, key=lambda i: -(wr(i) or 0))[:3]
+
+    combina = sinergias(campeao, list(tenho) + ([item] if item else []), ks, 3, excluir={item} | set(opcoes))
+    base = {"share_ap": share_ap, "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
+            "opcoes": opcoes, "numeros": stats_item(campeao, item, rnome) if item else None}
+    if not item:
+        return {**base, "item": None, "porque": "Build completa.", "agora": None, "dica_ouro": ""}
+
+    # o que dá para comprar agora com o ouro que você tem
+    ouro = jogo.get("ouro", 0)
+    arv = _arvore(item)
+    falta = it[item]["preco"] - sum(it[i]["preco"] for i in tenho if i in arv)
+    agora, dica = None, ""
+    if ouro >= falta:
+        agora, dica = item, f"Já dá pra fechar {it[item]['nome']}. Volta pra base quando for seguro."
+    else:
+        compraveis = [i for i in dict.fromkeys(arv) if i not in tenho and it.get(i) and it[i]["preco"] <= ouro]
+        if compraveis:
+            agora = max(compraveis, key=lambda i: it[i]["preco"])
+            dica = f"Com {ouro:.0f} de ouro já dá pra pegar {it[agora]['nome']} ({it[agora]['preco']})."
+        else:
+            barato = min((it[i]["preco"] for i in arv if i not in tenho and it.get(i)), default=falta)
+            dica = f"Faltam {max(barato - ouro, 0):.0f} de ouro pra próxima parte."
+    return {**base, "item": item, "porque": porque, "agora": agora, "dica_ouro": dica}

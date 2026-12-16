@@ -34,11 +34,17 @@ def criar_patch_falso(pasta):
              for nome, sid in motor.R.items()]
     itens = {}
     for i, (nome, ouro, tags) in enumerate([("Sunfire Aegis", 2700, []), ("Unending Despair", 2800, []),
-                                            ("Heartsteel", 3000, []), ("Thornmail", 2450, []),
+                                            ("Heartsteel", 3000, []), ("Thornmail", 2450, ["Armor", "Health"]),
                                             ("Plated Steelcaps", 1200, ["Boots"]), ("Mercury's Treads", 1250, ["Boots"]),
                                             ("Doran's Shield", 450, []), ("Health Potion", 50, ["Consumable"]),
-                                            ("Jak'Sho, The Protean", 3200, [])]):
+                                            ("Jak'Sho, The Protean", 3200, []),
+                                            ("Zhonya's Hourglass", 3250, ["SpellDamage", "Armor"]),   # 3009
+                                            ("Kaenic Rookern", 2900, ["Health", "SpellBlock"]),       # 3010
+                                            ("Negatron Cloak", 850, ["SpellBlock"])]):                # 3011
         itens[str(3000 + i)] = {"name": nome, "gold": {"total": ouro, "purchasable": True}, "tags": tags, "maps": {"11": True}}
+    itens["3010"]["from"] = ["3011"]
+    itens["3003"]["stats"] = {"FlatHPPoolMod": 350, "FlatArmorMod": 60}
+    itens["3010"]["stats"] = {"FlatHPPoolMod": 400, "FlatSpellBlockMod": 80}
     for lang in ("en_US", "pt_BR"):
         d = os.path.join(pasta, VERSAO, lang)
         os.makedirs(d, exist_ok=True)
@@ -111,6 +117,17 @@ def main():
     assert "jogos" in mot[0], mot
     assert nota_ornn < 0, f"Ornn deveria cair com 35%: {nota_ornn}"
 
+    # itens por matchup: nas partidas simuladas, Heartsteel (3002) só aparece nas vitórias
+    assert "39" in st["top"]["78"]["itens_vs"]
+    contra = motor.itens_contra("Poppy", "Irelia")
+    assert contra and contra[0][0] == 3002, contra
+    num = motor.numeros("Poppy", "Irelia")
+    assert num["mu"] == tuple(st["top"]["78"]["vs"]["39"]) and num["geral"][0] == 60, num
+    assert motor.numeros("Poppy", "Teemo")["mu"] is None
+    assert any(k == "Contra o rival" for k, _ in motor.build("Poppy", motor.analisar_times([], ["Irelia"])[1], "Irelia"))
+    assert "tanque: ninguém" in motor.resumo_time(["Jinx", "Ahri"])
+    assert motor.resumo_time([]) == []
+
     rn = motor.runas("Volibear", "Irelia")
     assert rn["fonte"] == "dados" and rn["selectedPerkIds"][0] == 8230, rn
     assert len(rn["selectedPerkIds"]) == 9
@@ -149,6 +166,132 @@ def main():
     finally:
         builtins.print = _print
     assert k.startswith("RGAPI-") and open(salvo).read() == k
+    coletor.salvar_chave("  RGAPI-00000000-abcd-abcd-abcd-1234567890ab \n")
+    assert open(salvo).read() == "RGAPI-00000000-abcd-abcd-abcd-1234567890ab"
+
+    # ícones: acha os itens citados na build (o nome mais longo ganha) e monta as URLs do Data Dragon
+    import icones  # noqa: E402
+    ids = icones.itens_no_texto(pat, "Doran's Shield + Health Potion")
+    assert ids == [3006, 3007], ids
+    assert icones.itens_no_texto(pat, "Sunfire Aegis → Thornmail → nada") == [3000, 3003]
+    assert icones.alias_campeao(pat, "Cho'Gath") == "Chogath"
+    assert icones.url(pat, "campeao", "Poppy").endswith(f"/cdn/{VERSAO}/img/champion/Poppy.png")
+    assert icones.url(pat, "feitico", 4).endswith("/img/spell/SummonerFlash.png")
+    assert icones.url(pat, "runa", 999999) is None
+    assert icones.caminho(None, "campeao", "Poppy") is None
+
+    # partida em andamento: monta o estado pelo gameflow do client (só campeões e rotas)
+    import lcu  # noqa: E402
+    nomes_id = {v: k for k, v in IDS.items()}
+    g = {"gameData": {
+        "teamOne": [{"puuid": "x1", "championId": 39, "selectedPosition": "TOP", "summonerName": "NaoPodeAparecer"},
+                    {"puuid": "x2", "championId": 234, "selectedPosition": "JUNGLE"}],
+        "teamTwo": [{"puuid": "eu", "championId": 0, "selectedPosition": "TOP"},
+                    {"puuid": "a2", "championId": 64, "selectedPosition": "JUNGLE"}],
+        "playerChampionSelections": [{"puuid": "eu", "championId": 78}]}}
+    p = lcu.ler_partida(g, nomes_id, "eu")
+    assert p["meu"] == "Poppy" and p["rival_top"] == "Irelia" and p["em_partida"], p
+    assert p["aliados"] == ["Lee Sin"] and p["inimigos"] == ["Irelia", "Viego"] and p["posicao"] == "top", p
+    assert "NaoPodeAparecer" not in json.dumps(p), "nome de jogador não pode vazar"
+    assert lcu.ler_partida(g, nomes_id, "outro") is None
+    g["gameData"]["teamTwo"][0]["selectedPosition"] = "NONE"
+    assert lcu.ler_partida(g, nomes_id, "eu")["posicao"] == ""
+
+    # partida ao vivo (Live Client Data): acha você pelo Riot ID e não devolve nomes de jogadores
+    import ao_vivo  # noqa: E402
+    motor.configurar(pat, None)
+    bruto = {"activePlayer": {"riotId": "Eu#BR1", "currentGold": 900},
+             "gameData": {"gameTime": 900},
+             "allPlayers": [
+                 {"riotId": "Eu#BR1", "rawChampionName": "game_character_displayname_Poppy", "championName": "Poppy",
+                  "team": "ORDER", "position": "TOP", "level": 9, "items": [{"itemID": 3000}, {"itemID": 3004}],
+                  "scores": {"kills": 2, "deaths": 1}},
+                 {"riotId": "Segredo#BR1", "rawChampionName": "game_character_displayname_Syndra", "championName": "Syndra",
+                  "team": "CHAOS", "position": "MIDDLE", "level": 10, "items": [{"itemID": 3009}, {"itemID": 3009}],
+                  "scores": {"kills": 6, "deaths": 0}},
+                 {"riotId": "Outro#BR1", "rawChampionName": "game_character_displayname_Ahri", "championName": "Ahri",
+                  "team": "CHAOS", "position": "TOP", "level": 9, "items": [{"itemID": 3009}], "scores": {"kills": 1, "deaths": 1}}]}
+    j = ao_vivo.converter(bruto, pat)
+    assert j["meu"]["campeao"] == "Poppy" and [e["campeao"] for e in j["inimigos"]] == ["Syndra", "Ahri"], j
+    assert "Segredo" not in json.dumps(j), "nome de jogador não pode vazar"
+    assert ao_vivo.converter({"activePlayer": {"riotId": "Ninguem#1"}, "allPlayers": bruto["allPlayers"]}, pat) is None
+    an = motor.analise_ao_vivo("Poppy", j)
+    assert an["share_ap"] > 0.8, an
+    assert an["item"] == 3010, f"time AP: Poppy (tanque, já com Sunfire e botas) deve ir de Kaenic Rookern: {an}"
+    assert an["agora"] == 3011, f"com 900 de ouro, a parte que dá para comprar é a Capa Negatron: {an}"
+    assert an["pior"]["campeao"] == "Syndra" and an["situacao"] in ("frente", "parelho", "atras")
+    j["ouro"] = 5000
+    assert motor.analise_ao_vivo("Poppy", j)["agora"] == 3010
+    assert motor.analise_ao_vivo("Poppy", None) is None
+
+    # na frente na lane: o próximo item mira o inimigo mais forte (Syndra, mágica), não o rival
+    j["ouro"] = 0
+    j["meu"]["itens"] = [3000, 3004, 3001]; j["meu"]["abates"] = 6; j["meu"]["nivel"] = 12
+    j["inimigos"] = [{"campeao": "Irelia", "posicao": "TOP", "itens": [], "abates": 0, "mortes": 5, "nivel": 8},
+                     {"campeao": "Syndra", "posicao": "MIDDLE", "itens": [3009, 3009], "abates": 9, "mortes": 0, "nivel": 13}]
+    an = motor.analise_ao_vivo("Poppy", j)
+    assert an["situacao"] == "frente" and an["item"] == 3010 and "Syndra" in an["porque"], an
+
+    # item começado: já tem a Capa Negatron (componente do Rookern) -> fecha o Rookern
+    j2 = json.loads(json.dumps(j)); j2["meu"]["itens"] = [3000, 3004, 3011]; j2["meu"]["abates"] = 0; j2["meu"]["nivel"] = 8
+    an = motor.analise_ao_vivo("Poppy", j2)
+    assert an["item"] == 3010 and "Fecha" in an["porque"], an
+    # muita armadura e nenhuma resistência mágica contra time meio mágico -> resistência mágica
+    j3 = json.loads(json.dumps(j)); j3["meu"]["itens"] = [3000, 3004, 3003]; j3["meu"]["abates"] = 0; j3["meu"]["nivel"] = 8
+    j3["inimigos"] = [{"campeao": "Irelia", "posicao": "TOP", "itens": [], "abates": 1, "mortes": 1, "nivel": 8},
+                      {"campeao": "Syndra", "posicao": "MIDDLE", "itens": [], "abates": 1, "mortes": 1, "nivel": 8}]
+    j3["tempo"] = 1200
+    an = motor.analise_ao_vivo("Poppy", j3)
+    assert an["item"] == 3010 and "resistência mágica" in an["porque"], an
+    motor.configurar(pat, st); assert motor.tabela_itens("Poppy", "Irelia")["nucleo"]; motor.configurar(pat, None)
+
+    # sinergia: itens feitos juntos (Heartsteel só sai junto com Sunfire nas vitórias) e a runa principal
+    assert st["top"]["78"]["pares"]["3000-3002"][0] >= 8 and "8437" in st["top"]["78"]["itens_ks"]
+    motor.configurar(pat, st)
+    sy = motor.sinergias("Poppy", [3000], 8437, n=5)
+    ids = [d["id"] for d in sy]
+    assert ids and ids[0] == 3002 and sy[0]["par"][2] == 3000 and "Sunfire" in sy[0]["motivos"][0], sy
+    assert 3000 not in ids
+    assert any("vida" in m and "Pra runa" in m for d in sy if d["id"] in (3003, 3010) for m in d["motivos"]), sy
+    assert motor.estilo_build("Poppy", []) == "tanque" and motor.estilo_build("Poppy", [3009]) == "ap"
+    j4 = json.loads(json.dumps(j2)); j4["meu"]["keystone"] = 8437
+    an = motor.analise_ao_vivo("Poppy", j4)
+    assert "combina" in an and an["keystone"] == 8437 and all(d["id"] != an["item"] for d in an["combina"]), an
+    motor.configurar(pat, None)
+    assert motor.sinergias("Poppy", [3000], 8437) is not None   # sem estatísticas também funciona
+    bruto["activePlayer"]["fullRunes"] = {"keystone": {"id": 8437}}
+    assert ao_vivo.converter(bruto, pat)["meu"]["keystone"] == 8437
+
+    # runas no client: simula as respostas do LCU
+    class FakeLCU(lcu.LCU):
+        def __init__(self, paginas, dono=3):
+            super().__init__(); self.porta = "1"; self.paginas, self.dono, self.log = paginas, dono, []
+        def req(self, metodo, caminho, corpo=None):
+            self.log.append((metodo, caminho))
+            if caminho == "/lol-perks/v1/perks": return [{"id": i} for i in (8437, 8446, 8444, 8451, 9111, 9104)]
+            if caminho == "/lol-perks/v1/pages": return self.paginas if metodo == "GET" else {}
+            if caminho == "/lol-perks/v1/inventory": return {"ownedPageCount": self.dono}
+            return {}
+    perks = [8437, 8446, 8444, 8451, 9111, 9104, 5008, 5008, 5011]     # fragmentos não estão na lista de perks
+    cheio = [{"id": n, "name": f"Minha {n}", "isEditable": True, "current": n == 2} for n in (1, 2, 3)]
+    f = FakeLCU(cheio)
+    try:
+        f.aplicar_runas("IlhaDraft: Poppy", 8400, 8000, perks); raise AssertionError("devia avisar que está cheio")
+    except lcu.PaginasCheias as e:
+        assert e.atual["id"] == 2
+    f.aplicar_runas("IlhaDraft: Poppy", 8400, 8000, perks, substituir=2)
+    assert ("DELETE", "/lol-perks/v1/pages/2") in f.log and ("POST", "/lol-perks/v1/pages") in f.log
+    f = FakeLCU([{"id": 9, "name": "IlhaDraft: Ornn", "isEditable": True}] + cheio[:2])
+    f.aplicar_runas("IlhaDraft: Poppy", 8400, 8000, perks)
+    assert ("DELETE", "/lol-perks/v1/pages/9") in f.log and ("POST", "/lol-perks/v1/pages") in f.log, f.log
+    try:
+        FakeLCU([]).aplicar_runas("x", 8400, 8000, [8999] + perks[1:]); raise AssertionError("runa inexistente")
+    except lcu.ErroLCU as e:
+        assert "8999" in str(e)
+
+    # o coletor em segundo plano para quando o app fecha
+    assert coletor.processo_vivo(os.getpid())
+    assert not coletor.processo_vivo(4194300)
 
     print("OK: todos os testes passaram.")
     print("Top 5 contra Irelia (dados simulados):", [(x["campeao"], x["nota"]) for x in rec["lista"][:5]])

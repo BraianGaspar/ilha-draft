@@ -6,7 +6,8 @@ Assistente de draft para a **ilha** (rota do topo) no League of Legends. Ele rod
 - **as runas**, que podem ser importadas para o client com um clique;
 - **os feitiços**, colocados no client com um clique (o Flash continua na tecla que você usa);
 - **a build**: início, botas, núcleo do patch e itens situacionais de acordo com o time inimigo;
-- **um plano de lane** contra o adversário.
+- **um plano de lane** contra o adversário;
+- **durante a partida**, o próximo item de acordo com o que os inimigos compraram de verdade e o que dá para comprar com o seu ouro.
 
 ## Como ele decide
 
@@ -26,7 +27,15 @@ A nota de um matchup mistura a winrate real com a base de conhecimento. Com pouc
 
 O programa não precisa de nenhuma biblioteca extra, só do Python.
 
+## Onde fica a chave da API
+
+O jeito mais fácil: abra o IlhaDraft, clique na engrenagem **⚙**, cole a chave em **Chave da Riot** e clique em **Salvar**. O programa testa a chave com a Riot e grava no `chave.txt`, ao lado do programa (do `app.py` ou do `IlhaDraft.exe`). Esse arquivo nunca vai para o GitHub.
+
 ## Coletar as estatísticas do patch
+
+Com a chave salva, o IlhaDraft baixa partidas sozinho **enquanto estiver aberto**: sem janela, com prioridade baixa no processador, e os números se atualizam a cada 20 minutos. Fechou o IlhaDraft, a coleta para. Dá para desligar na engrenagem **⚙**.
+
+Também dá para usar o `coletar.bat`:
 
 1. Abra `coletar.bat` e escolha por quantos minutos coletar.
 2. Se não houver chave, ou se ela tiver vencido, o coletor **abre o portal da Riot no Edge**, onde você já está logado. Marque o captcha, clique em **Regenerate API Key** e depois no botão de copiar. O coletor **detecta a chave copiada**, testa e salva no `chave.txt` sozinho.
@@ -48,17 +57,23 @@ Detalhes:
 2. Abra `iniciar.bat`.
 3. Entre numa fila. Quando a seleção de campeões começar, a janela se preenche sozinha.
 
-Na janela:
+Na seleção de campeões a janela tem quatro abas:
 
-- **Rival no top**: o programa adivinha qual inimigo vai para o top pela frequência de cada campeão na rota. Se errar, escolha na lista.
-- O campeão em que você passar o mouse ou travar aparece no painel da direita. Clique em outro da lista ou use **Ver outro** para analisar qualquer campeão.
-- **Importar runas** cria ou atualiza uma página chamada `IlhaDraft: <campeão>`. Se o limite de páginas estiver cheio, apague uma antes.
+- **Pick**: contra quem você vai (se o palpite errar, clique em **trocar**), quem pegar, se a lane é boa ou ruim e por quê, e a winrate real do matchup quando há partidas baixadas. Embaixo, outras opções: clique em uma para ver os detalhes.
+- **Runas**: runas e feitiços, cada um com um botão que coloca no client. As runas vão para uma página `IlhaDraft: <campeão>`. Se todas as suas páginas estiverem em uso, o programa pergunta antes de usar a página selecionada.
+- **Itens**: começo, botas, itens principais, o que mais ganha contra o seu rival e os itens de situação.
+- **Lane**: o plano de lane e um resumo dos dois times (dano, tanque, quem inicia).
+
+Durante a partida as abas mudam sozinhas:
+
+- **Agora**: se você está na frente ou atrás na lane, o **próximo item** e o porquê, o que dá para comprar com o ouro que você tem, quanto do dano deles é mágico ou físico e quem está forte do lado deles. Se você já ganhou a lane, ele foca no inimigo mais forte; se está atrás, em aguentar o seu rival.
+- **Itens** e **Lane**: os mesmos do draft, com K/D e itens de cada um.
 
 Se não conectar, verifique se o client está aberto. Se o LoL estiver instalado fora de `C:\Riot Games`, coloque o caminho em `config.json` (`"pasta_league"`).
 
 ## Gerar .exe (opcional)
 
-`criar_exe.bat` gera `dist\IlhaDraft.exe` e `dist\IlhaDraft-Coletor.exe`. Depois disso não é preciso ter o Python. Deixe o `chave.txt` e o `config.json` na mesma pasta dos executáveis.
+`criar_exe.bat` gera `dist\IlhaDraft.exe` e `dist\IlhaDraft-Coletor.exe` e copia o `chave.txt` e o `config.json` para lá. Depois disso não é preciso ter o Python. Mantenha os dois `.exe` na mesma pasta: o botão **Baixar partidas agora** abre o `IlhaDraft-Coletor.exe`.
 
 ## Personalizar
 
@@ -74,7 +89,7 @@ Tudo fica em `dados.py`, que abre em qualquer editor de texto:
 Até onde sei, o risco é baixo, mas não é zero:
 
 - O programa usa a **API local do client** (LCU), a mesma usada por Porofessor, Blitz, Mobalytics, U.GG e OP.GG Desktop. Ele só **lê** a seleção de campeões e, quando você clica, grava runas e feitiços, o que esses apps também fazem.
-- Ele **não** lê nem mexe no jogo em andamento, **não** automatiza ações e **não** tenta revelar nomes de jogadores escondidos no draft ranqueado. Essas são as coisas que a Riot proíbe e pune.
+- Durante a partida, ele lê só a **Live Client Data API**, a API oficial que o próprio jogo abre no seu PC (a mesma de Blitz e Porofessor): itens, abates, nível e o seu ouro, coisas que você já vê apertando TAB. Ele **não** lê a memória do jogo, **não** escreve nada no jogo, **não** mostra timers de habilidade ou de feitiço inimigo, **não** automatiza ações e **não** tenta revelar nomes de jogadores escondidos no draft ranqueado. Essas são as coisas que a Riot proíbe e pune.
 - A diferença para os apps grandes é que eles são aprovados pela Riot e este não. A Riot também diz que a API local não tem suporte oficial e pode mudar sem aviso.
 - O coletor usa a **API pública oficial** da Riot, feita para isso. As regras: não compartilhe a chave (por isso o `chave.txt` fica fora do git), respeite os limites de requisição (o coletor já respeita) e não venda os dados.
 
@@ -87,6 +102,8 @@ app.py          janela e ciclo de leitura do draft
 lcu.py          conexão com a API local do client
 motor.py        recomendação: picks, runas, feitiços, build
 patch.py        dados oficiais do patch (Data Dragon)
+ao_vivo.py      leitura da partida em andamento (Live Client Data API oficial)
+icones.py       imagens de campeões, itens, feitiços e runas (Data Dragon, com cache)
 coletor.py      coleta de partidas + estatisticas.json
 dados.py        base de conhecimento editável
 testes/         teste offline do fluxo completo (python testes/teste_offline.py)
