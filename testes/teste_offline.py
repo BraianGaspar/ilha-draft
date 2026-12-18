@@ -294,6 +294,14 @@ def main():
     assert motor.sinergias("Poppy", [3000], 8437) is not None   # sem estatísticas também funciona
     bruto["activePlayer"]["fullRunes"] = {"keystone": {"id": 8437}}
     assert ao_vivo.converter(bruto, pat)["meu"]["keystone"] == 8437
+    # runa do rival: o jogo manda a runa principal de todo mundo (é a que aparece no TAB)
+    bruto["allPlayers"][2]["runes"] = {"keystone": {"id": 8010}}
+    j8 = ao_vivo.converter(bruto, pat)
+    assert j8["inimigos"][1]["keystone"] == 8010 and j8["meu"]["keystone"] == 8437, j8
+    an = motor.analise_ao_vivo("Poppy", j8, "Ahri")
+    rr = an["runa_rival"]
+    assert rr and rr["id"] == 8010 and rr["frase"].startswith("Ahri tá de") and "troca" in rr["frase"], rr
+    assert motor.aviso_runa("Ahri", 99999) is None and motor.aviso_runa(None, 8010) is None
 
     # runas no client: simula as respostas do LCU
     class FakeLCU(lcu.LCU):
@@ -446,6 +454,16 @@ def main():
     assert [n for n, _ in motor.duvida_top(["Nami", "Corki", "Irelia", "Gwen"])] == sorted(cand, key=lambda n: -cand[n])[:2]
     assert motor.duvida_top(["Nami", "Corki", "Darius", "Gwen"]) == []        # Darius é top quase certo
     assert motor.inimigo_top(["Nami", "Corki", "Darius", "Gwen"]) == "Darius"
+    # blind: o top deles ainda não escolheu -> o pick tem que aguentar os tops mais comuns (banido não conta)
+    r = motor.recomendar({"aliados": ["Lee Sin"], "inimigos": ["Jinx"], "banidos": ["Darius"]})
+    nomes_b = [n for n, _ in r["blind"]]
+    assert r["rival"] is None and nomes_b and "Darius" not in nomes_b, r["blind"]
+    assert abs(sum(p for _, p in r["blind"]) - 1) < 1e-6
+    assert all(x["rotulo"] in ("Bom no blind", "Dá pra dar blind", "Arriscado no blind") for x in r["lista"]), r["lista"]
+    assert any(m.startswith("Blind:") for m in r["lista"][0]["motivos"]), r["lista"][0]
+    # o pior caso pesa: mesma média, mas quem perde feio pra um deles fica atrás
+    nb, mb, pb = motor.nota_blind("Poppy", [("Irelia", 0.5), ("Darius", 0.5)])
+    assert pb and pb[0] in ("Irelia", "Darius") and mb, (nb, mb, pb)
     r = motor.recomendar({"aliados": [], "inimigos": ["Nami", "Corki", "Irelia", "Gwen"]})
     assert r["duvida"] and any(m.startswith("Se for Gwen") for m in r["lista"][0]["motivos"]), r["lista"][0]["motivos"]
     r = motor.recomendar({"aliados": [], "inimigos": ["Nami", "Corki", "Irelia", "Gwen"], "inimigo_top": "Gwen"})
@@ -485,6 +503,17 @@ def main():
     assert coletor.processo_vivo(os.getpid())
     assert not coletor.processo_vivo(4194300)
 
+    # log de erros: grava, não repete o mesmo erro em seguida e nunca derruba o app
+    import app  # noqa: E402
+    app.LOG_ERROS = os.path.join(tempfile.mkdtemp(), "dados_coletados", "erros.log")
+    try:
+        raise ValueError("campo novo do client")
+    except ValueError:
+        app.registrar_erro("teste")
+        app.registrar_erro("teste")
+    txt = open(app.LOG_ERROS, encoding="utf-8").read()
+    assert txt.count("--- ") == 1 and "campo novo do client" in txt and "· teste ·" in txt, txt
+    app.registrar_erro("sem exceção")  # fora de um except: não quebra
     print("OK: todos os testes passaram.")
     print("Top 5 contra Irelia (dados simulados):", [(x["campeao"], x["nota"]) for x in rec["lista"][:5]])
     return tmp

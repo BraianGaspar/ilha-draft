@@ -47,14 +47,16 @@ def converter(d, pat):
 
     def jogador(p):
         sc = p.get("scores") or {}
+        # a runa principal de cada um: o jogo mostra ela no TAB, então pode
+        ks = ((p.get("runes") or {}).get("keystone") or {}).get("id")
         return {"campeao": campeao(p), "posicao": str(p.get("position") or "").upper(), "itens": itens(p),
                 "abates": sc.get("kills", 0), "mortes": sc.get("deaths", 0), "assist": sc.get("assists", 0),
-                "cs": sc.get("creepScore", 0), "nivel": p.get("level", 1)}
+                "cs": sc.get("creepScore", 0), "nivel": p.get("level", 1), "keystone": int(ks) if ks else None}
 
     meu = jogador(eu)
     # a sua runa principal (o jogo só manda a página inteira do próprio jogador)
     ks = ((ativo.get("fullRunes") or {}).get("keystone") or {}).get("id")
-    meu["keystone"] = int(ks) if ks else None
+    meu["keystone"] = int(ks) if ks else meu["keystone"]
     return {"meu": meu,
             "inimigos": [jogador(p) for p in lista if p.get("team") != eu.get("team")],
             "aliados": [jogador(p) for p in lista if p.get("team") == eu.get("team") and p is not eu],

@@ -25,6 +25,31 @@ from lcu import FASES_EM_JOGO, LCU, PaginasCheias, ler_partida, ler_sessao
 AQUI = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(AQUI, "config.json")
 ESTATS = os.path.join(AQUI, "estatisticas.json")
+LOG_ERROS = os.path.join(AQUI, "dados_coletados", "erros.log")
+_ULTIMOS_ERROS = {}
+
+
+def registrar_erro(onde, exc=None):
+    """Grava o erro em dados_coletados/erros.log pra dar pra mandar quando algo der errado.
+    O mesmo erro no mesmo lugar só entra de novo depois de 10 min (o loop do client roda a cada 1,5 s).
+    O arquivo passa de 300 KB, vira erros.log.1 e começa outro."""
+    import traceback
+    try:
+        exc = exc or sys.exc_info()[1]
+        txt = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)) if exc else "(sem detalhes)\n"
+        chave = (onde, txt[-300:])
+        if time.time() - _ULTIMOS_ERROS.get(chave, 0) < 600:
+            return
+        _ULTIMOS_ERROS[chave] = time.time()
+        os.makedirs(os.path.dirname(LOG_ERROS), exist_ok=True)
+        if os.path.exists(LOG_ERROS) and os.path.getsize(LOG_ERROS) > 300_000:
+            os.replace(LOG_ERROS, LOG_ERROS + ".1")
+        with open(LOG_ERROS, "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%d/%m/%Y %H:%M:%S')} · {onde} · patch {getattr(motor.PATCH, 'versao', '?')}\n{txt}\n")
+        if not getattr(sys, "frozen", False):
+            sys.stderr.write(f"[erro em {onde}]\n{txt}")
+    except Exception:
+        pass
 NOME_POS = {"top": "top", "jungle": "selva", "middle": "meio", "bottom": "atirador", "utility": "suporte"}
 
 COR = {"bg": "#101216", "sup": "#191c22", "sup2": "#23272f", "linha": "#262a32", "txt": "#eceae4",
@@ -75,9 +100,8 @@ def ler_config():
 def veredito(nota, rival, rotulo=""):
     """Traduz a nota do matchup para uma frase simples e uma cor."""
     if not rival:
-        if rotulo == "Blind seguro":
-            return "Seguro sem saber o rival", COR["bom"]
-        return "Rival ainda não apareceu", COR["mut"]
+        cor = {"Bom no blind": COR["bom"], "Dá pra dar blind": COR["med"], "Arriscado no blind": COR["ruim"]}.get(rotulo)
+        return (rotulo, cor) if cor else ("Rival ainda não apareceu", COR["mut"])
     if nota >= 1.5: return "Lane fácil", COR["bom"]
     if nota >= 0.5: return "Vantagem sua", COR["bom"]
     if nota > -0.5: return "Lane parelha", COR["med"]
@@ -148,7 +172,8 @@ class DemoLCU:
         return {"meu": {"campeao": "Poppy", "posicao": "TOP", "itens": ids("Poppy"), "abates": k, "mortes": 1, "nivel": 6 + k,
                         "assist": 2 * k, "cs": int(seg * 2.4), "keystone": 8437},
                 "inimigos": [{"campeao": c, "posicao": pos[c], "itens": ids(c), "abates": abates.get(c, 1), "mortes": 2,
-                              "assist": k, "cs": int(seg * (0.6 if c in ("Leona", "Viego") else 2.2)), "nivel": 6 + k} for c in pos],
+                              "assist": k, "cs": int(seg * (0.6 if c in ("Leona", "Viego") else 2.2)), "nivel": 6 + k,
+                              "keystone": {"Irelia": 8010, "Syndra": 8229, "Leona": 8439}.get(c)} for c in pos],
                 "aliados": [{"campeao": c, "posicao": "", "abates": 2 + (c == "Jinx") * k, "mortes": 2, "nivel": 6 + k,
                              "assist": k, "cs": int(seg * (0.6 if c in ("Thresh", "Lee Sin") else 2.3)),
                              "itens": [i for i in (pat.item_id_por_en.get(n) for n in it[:k]) if i]} for c, it in aliados.items()],
@@ -188,77 +213,84 @@ def trabalhador(lcu, fila, parar):
     fila.put(("patch", None))
     conta_t, conta, em_jogo = 0, None, False
     while not parar.is_set():
-        if not lcu.conectado or not nomes:
-            if not lcu.conectado:
-                fila.put(("status", "procurando"))
-            if lcu.conectado or lcu.conectar():
-                try:
-                    nomes = {i: c["nome"] for i, c in pat.campeoes.items()} if pat and not getattr(lcu, "demo", False) else {}
-                    try:
-                        for i, n in lcu.campeoes().items():
-                            nomes.setdefault(i, n)
-                    except Exception:
-                        if not nomes:
-                            raise
-                    d = lcu.meus_campeoes()
-                    dono = None if d is None else {motor.norm(nomes[i]) for i in d if i in nomes}
-                    maes = {nomes[i]: p for i, p in lcu.maestria().items() if i in nomes}
-                except Exception:
-                    lcu.porta = None
-                    parar.wait(3)
-                    continue
-                fila.put(("extra", (dono, maes)))
-                if not getattr(lcu, "demo", False):
-                    try:
-                        fila.put(("riot_id", lcu.meu_riot_id()))
-                    except Exception:
-                        pass
-                continue
-            parar.wait(4)
-            continue
-        if not getattr(lcu, "demo", False) and time.time() - conta_t > 30:
-            conta_t = time.time()        # trocou de conta sem fechar o client? o app acompanha
-            try:
-                rid = lcu.meu_riot_id()
-                if rid and conta and rid != conta:
-                    nomes = {}               # conta nova: relê campeões e maestria dela
-                conta = rid or conta
-                fila.put(("riot_id", rid))
-            except Exception:
-                pass
         try:
-            s = lcu.sessao()
-        except Exception:
-            lcu.porta = None
-            continue
-        if s is None:
-            partida = jogo = None
-            agora_em_jogo = lcu.fase() in FASES_EM_JOGO
-            if em_jogo and not agora_em_jogo and not getattr(lcu, "demo", False):
-                coletor.pedir_sincronia()    # a partida acabou: o coletor busca ela pra revisão
-                fila.put(("fim_partida", time.time()))
-            em_jogo = agora_em_jogo
-            if agora_em_jogo:
+            if not lcu.conectado or not nomes:
+                if not lcu.conectado:
+                    fila.put(("status", "procurando"))
+                if lcu.conectado or lcu.conectar():
+                    try:
+                        nomes = {i: c["nome"] for i, c in pat.campeoes.items()} if pat and not getattr(lcu, "demo", False) else {}
+                        try:
+                            for i, n in lcu.campeoes().items():
+                                nomes.setdefault(i, n)
+                        except Exception:
+                            if not nomes:
+                                raise
+                        d = lcu.meus_campeoes()
+                        dono = None if d is None else {motor.norm(nomes[i]) for i in d if i in nomes}
+                        maes = {nomes[i]: p for i, p in lcu.maestria().items() if i in nomes}
+                    except Exception:
+                        registrar_erro("campeões e maestria do client")
+                        lcu.porta = None
+                        parar.wait(3)
+                        continue
+                    fila.put(("extra", (dono, maes)))
+                    if not getattr(lcu, "demo", False):
+                        try:
+                            fila.put(("riot_id", lcu.meu_riot_id()))
+                        except Exception:
+                            pass
+                    continue
+                parar.wait(4)
+                continue
+            if not getattr(lcu, "demo", False) and time.time() - conta_t > 30:
+                conta_t = time.time()        # trocou de conta sem fechar o client? o app acompanha
                 try:
-                    partida = ler_partida(lcu.partida(), nomes, lcu.meu_puuid())
+                    rid = lcu.meu_riot_id()
+                    if rid and conta and rid != conta:
+                        nomes = {}               # conta nova: relê campeões e maestria dela
+                    conta = rid or conta
+                    fila.put(("riot_id", rid))
                 except Exception:
-                    partida = None
-                jogo = lcu.ao_vivo(motor.PATCH)
-                if jogo:
-                    partida = partida or {"aliados": [a["campeao"] for a in jogo.get("aliados", [])],
-                                          "inimigos": [e["campeao"] for e in jogo["inimigos"]],
-                                          "banidos": [], "meu": jogo["meu"]["campeao"], "posicao": "",
-                                          "flash_segundo": False, "em_partida": True}
-                    top = next((e["campeao"] for e in jogo["inimigos"] if e["posicao"] == "TOP"), None)
-                    if top:
-                        partida["rival_top"] = top
-            fila.put(("status", "partida" if partida else "conectado"))
-            fila.put(("sessao", partida))
-            fila.put(("ao_vivo", jogo))
-        else:
-            fila.put(("status", "draft"))
-            fila.put(("sessao", ler_sessao(s, nomes)))
-        parar.wait(1.5)
+                    pass
+            try:
+                s = lcu.sessao()
+            except Exception:
+                lcu.porta = None
+                continue
+            if s is None:
+                partida = jogo = None
+                agora_em_jogo = lcu.fase() in FASES_EM_JOGO
+                if em_jogo and not agora_em_jogo and not getattr(lcu, "demo", False):
+                    coletor.pedir_sincronia()    # a partida acabou: o coletor busca ela pra revisão
+                    fila.put(("fim_partida", time.time()))
+                em_jogo = agora_em_jogo
+                if agora_em_jogo:
+                    try:
+                        partida = ler_partida(lcu.partida(), nomes, lcu.meu_puuid())
+                    except Exception:
+                        registrar_erro("partida pelo client")
+                        partida = None
+                    jogo = lcu.ao_vivo(motor.PATCH)
+                    if jogo:
+                        partida = partida or {"aliados": [a["campeao"] for a in jogo.get("aliados", [])],
+                                              "inimigos": [e["campeao"] for e in jogo["inimigos"]],
+                                              "banidos": [], "meu": jogo["meu"]["campeao"], "posicao": "",
+                                              "flash_segundo": False, "em_partida": True}
+                        top = next((e["campeao"] for e in jogo["inimigos"] if e["posicao"] == "TOP"), None)
+                        if top:
+                            partida["rival_top"] = top
+                fila.put(("status", "partida" if partida else "conectado"))
+                fila.put(("sessao", partida))
+                fila.put(("ao_vivo", jogo))
+            else:
+                fila.put(("status", "draft"))
+                fila.put(("sessao", ler_sessao(s, nomes)))
+            parar.wait(1.5)
+        except Exception:
+            # nada que venha do client pode travar a leitura: registra e tenta de novo
+            registrar_erro("leitura do client")
+            parar.wait(3)
 
 
 # ------------------------------------------------------------------ peças da interface
@@ -452,6 +484,14 @@ class App:
 
     # -------------------------------------------------------------- laço de eventos
     def _loop(self):
+        # um erro aqui não pode parar a janela: registra e segue no próximo ciclo
+        try:
+            self._passo()
+        except Exception:
+            registrar_erro("atualizar a janela")
+        self.r.after(300, self._loop)
+
+    def _passo(self):
         mudou = icone = False
         try:
             while True:
@@ -502,7 +542,6 @@ class App:
         if mudou or icone:
             self._recalcular()
             self._render(forcar=icone)
-        self.r.after(300, self._loop)
 
     def _mtime_stats(self):
         try: return os.path.getmtime(ESTATS)
@@ -567,6 +606,7 @@ class App:
         if not a:
             return placar
         return (placar, a["item"], a["agora"], a["porque"], round(a["share_ap"] * 50), a["situacao"], self.foco_item,
+                (a.get("runa_rival") or {}).get("id"),
                 tuple(a.get("opcoes") or []), tuple(d["id"] for d in a.get("combina") or []),
                 a["dica_ouro"][:14] if a["agora"] else "")
 
@@ -1077,9 +1117,18 @@ class App:
                 tk.Label(l, text="provável", bg=COR["tile"], fg=COR["mut"], font=(F, 8), padx=6, pady=1).pack(
                     side="left", padx=10, pady=(3, 0))
         else:
-            self._texto(l, "O top deles ainda não apareceu. Por enquanto vão picks que aguentam quase tudo.",
-                        COR["mut"], folga=130).pack(side="left")
-        Link(l, "trocar", self._menu_rival, COR["card"]).pack(side="right")
+            tk.Label(l, text="Top deles ainda não escolheu", bg=COR["card"], fg=COR["txt"], font=(FB, 12)).pack(side="left")
+        Link(l, "trocar" if rv else "já sei quem é", self._menu_rival, COR["card"]).pack(side="right")
+        prov = (self.res or {}).get("blind") or []
+        if not rv and prov:
+            self._texto(s, "Blind: o pick tem que aguentar os tops mais jogados agora.", COR["mut"], (F, 9)).pack(
+                anchor="w", pady=(10, 6))
+            g = tk.Frame(s, bg=COR["card"]); g.pack(anchor="w")
+            for nome, p in prov[:6]:
+                f = tk.Frame(g, bg=COR["card"]); f.pack(side="left", padx=(0, 10))
+                self._campeao(f, nome, 30).pack()
+                tk.Label(f, text=f"{p:.0%}", bg=COR["card"], fg=COR["mut"], font=(F, 8)).pack()
+                self._clicavel(f, lambda n=nome: self._rival(n))   # tocar = é esse o top deles
 
     def _aba_pick(self, c, rv, res, chamada):
         self._coluna("esq")
@@ -1711,6 +1760,12 @@ class App:
         if a["texto_situacao"]:
             cor = {"frente": COR["bom"], "atras": COR["ruim"]}.get(a["situacao"], COR["txt"])
             self._texto(s, a["texto_situacao"], cor, (FB, 11)).pack(anchor="w", pady=(10, 0))
+        rr = a.get("runa_rival")
+        if rr:
+            t = self._caixa(s); t.pack_configure(pady=(10, 0))
+            l = tk.Frame(t, bg=COR["tile"]); l.pack(fill="x")
+            self._icone(l, "runa", rr["id"], rr["nome"], 28).pack(side="left", padx=(0, 10), anchor="n")
+            self._texto(l, rr["frase"], COR["txt"], (F, 10), folga=110).pack(side="left", fill="x")
 
         it = motor.PATCH.itens
         self._coluna("esq")
@@ -2122,7 +2177,29 @@ class App:
                        command=self._alternar_mini, bg=COR["bg"], fg=COR["txt"], selectcolor=COR["sup"],
                        activebackground=COR["bg"], activeforeground=COR["txt"], font=(F, 10), bd=0,
                        highlightthickness=0).pack(anchor="w", pady=(4, 0))
+
+        c = secao("Se algo der errado")
+        txt(c, "Os erros ficam guardados em dados_coletados\\erros.log, ao lado do programa. "
+               "Manda esse arquivo junto com o que aconteceu.")
+        lg = tk.Frame(c, bg=COR["bg"]); lg.pack(fill="x", pady=(8, 0))
+        Botao(lg, "Abrir a pasta", self._abrir_pasta_log, cor=COR["sup2"], cor_txt=COR["txt"], grande=False).pack(side="left")
+        n = 0
+        try:
+            with open(LOG_ERROS, encoding="utf-8") as f:
+                n = sum(1 for l in f if l.startswith("--- "))
+        except OSError:
+            pass
+        tk.Label(lg, text=f"{n} erro{'s' * (n != 1)} guardado{'s' * (n != 1)}" if n else "Nenhum erro até agora.",
+                 bg=COR["bg"], fg=COR["med"] if n else COR["mut"], font=(F, 9)).pack(side="left", padx=10)
         self._atualizar_cfg()
+
+    def _abrir_pasta_log(self):
+        pasta = os.path.dirname(LOG_ERROS)
+        os.makedirs(pasta, exist_ok=True)
+        try:
+            os.startfile(pasta)
+        except Exception:
+            registrar_erro("abrir a pasta do log")
 
     def _alternar_mini(self):
         self.cfg["compacto_auto"] = self.v_mini.get()
@@ -2251,7 +2328,10 @@ def main():
     demo = "--demo" in sys.argv
     cfg = ler_config()
     lcu = DemoLCU() if demo else LCU(cfg.get("pasta_league", ""))
+    sys.excepthook = lambda t, v, tb: registrar_erro("geral", v)
+    threading.excepthook = lambda a: registrar_erro(f"thread {a.thread.name if a.thread else '?'}", a.exc_value)
     raiz = tk.Tk()
+    raiz.report_callback_exception = lambda t, v, tb: registrar_erro("janela", v)
     App(raiz, lcu, demo)
     raiz.mainloop()
 

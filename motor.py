@@ -171,6 +171,58 @@ def duvida_top(inimigos):
     return c[:3] if len(c) >= 2 and c[0][1] < 0.75 else []
 
 
+def tops_provaveis(fora=(), n=10):
+    """Quem o time deles mais deve pegar de top quando ainda não pegou: os mais jogados no top do patch
+    (ou da base, sem dados), tirando quem já foi escolhido ou banido. [(nome, peso)] com os pesos somando 1."""
+    fora = {norm(x) for x in fora}
+    lista = []
+    if STATS and PATCH and STATS.get("posicoes"):
+        for cid, pos in STATS["posicoes"].items():
+            j = pos.get("TOP", 0)
+            nome = PATCH.nome(int(cid)) if j >= 30 else None
+            if nome and norm(nome) not in fora:
+                lista.append((nome, j))
+        lista.sort(key=lambda x: -x[1])
+    if not lista:
+        # sem dados: os tops da base, os de rota principal primeiro, todos com o mesmo peso
+        base = [t for t in TOPS_BASE if norm(t) not in fora]
+        lista = [(t, 1) for t in sorted(base, key=lambda t: info(t)["roles"][:1] != ["t"])]
+    lista = lista[:n]
+    tot = sum(j for _, j in lista) or 1
+    return [(nome, j / tot) for nome, j in lista]
+
+
+def nota_blind(c, provaveis):
+    """(nota, motivos, pior) de pegar c sem saber o rival: média dos matchups com os tops prováveis, pesando o
+    pior caso. Um pick que só perde feio pra um campeão comum é pior do que parece na média."""
+    notas = [(matchup(c, t)[0], t, p) for t, p in provaveis if norm(t) != norm(c)]
+    if not notas:
+        return 0.0, [], None
+    ptot = sum(p for _, _, p in notas)
+    media = sum(v * p for v, _, p in notas) / ptot
+    # o pior entre os que aparecem de verdade (5%+ dos tops), não um pick raro
+    comuns = [x for x in notas if x[2] >= 0.05] or notas
+    pv, pn, _ = min(comuns)
+    base = 0.65 * media + 0.35 * pv
+    if "b" in info(c)["tags"]:
+        base += 0.2
+    mot = [f"Blind: contra os tops mais jogados agora fica {rotulo(media).lower()} na média."]
+    if pv <= -0.5:
+        mot.append(f"O perigo é {pn}: {rotulo(pv).lower()}. Se ele aparecer, joga seguro.")
+    else:
+        bom = max(comuns)
+        mot.append(f"Não perde feio pra nenhum deles. Pior caso: {pn}, {rotulo(pv).lower()}.")
+        if bom[0] >= 0.5:
+            mot.append(f"Se vier {bom[1]}, a lane é sua.")
+    return base, mot, (pn, pv)
+
+
+def rotulo_blind(v):
+    if v >= 0.5: return "Bom no blind"
+    if v > -0.3: return "Dá pra dar blind"
+    return "Arriscado no blind"
+
+
 def analisar_times(aliados, inimigos):
     def perfil(lista):
         ad = ap = 0.0
@@ -312,6 +364,8 @@ def recomendar(estado, top_n=8):
     dono = estado.get("dono")
     maestria = {norm(k): v for k, v in (estado.get("maestria") or {}).items()}
     cands = list(dict.fromkeys(POOL + TOPS))
+    # sem rival nem dúvida: o top deles ainda não escolheu, então o pick tem que aguentar os tops mais jogados
+    provaveis = [] if (rival or duvida) else tops_provaveis(aliados + inimigos + estado.get("banidos", []))
     res = []
     for c in cands:
         k = norm(c)
@@ -320,7 +374,7 @@ def recomendar(estado, top_n=8):
         if dono is not None and k not in dono and k not in POOL_N:
             continue
         ci = info(c)
-        mot, dados = [], None
+        mot, dados, pior_blind = [], None, None
         if duvida:
             notas = [(matchup(c, n), p) for n, p in duvida]
             ptot = sum(p for _, p in duvida)
@@ -334,8 +388,7 @@ def recomendar(estado, top_n=8):
         elif rival:
             base, mot, dados = matchup(c, rival)
         else:
-            base = 0.6 if "b" in ci["tags"] else 0.0
-            if base: mot.append("Dá pra pegar sem saber o rival (blind).")
+            base, mot, pior_blind = nota_blind(c, provaveis)
         extra = 0.0
         st = _st(c)
         if st and st["jogos"] >= 30:
@@ -375,15 +428,16 @@ def recomendar(estado, top_n=8):
                 mot.append(f"Você ganha {pc[1] / pc[0]:.0%} com ele ({pc[0]} jogos seus).")
         nota = base + extra + min(fam, 0.8)
         res.append({"campeao": ci["name"], "nota": round(nota, 2), "matchup": base, "dados": dados,
-                    "rotulo": rotulo(base) if rival else ("Blind seguro" if base else "Sem rival definido"),
-                    "motivos": mot, "pool": k in POOL_N})
+                    "rotulo": rotulo(base) if rival else rotulo_blind(base),
+                    "motivos": mot, "pool": k in POOL_N, "pior_blind": pior_blind})
     res.sort(key=lambda r: (-r["nota"], not r["pool"]))
     notas_time = []
     if "ap" in precisa: notas_time.append("Seu time tá quase todo físico. Dano mágico no top ajuda.")
     if "ad" in precisa: notas_time.append("Seu time tá quase todo mágico. Dano físico no top ajuda.")
     if "front" in precisa: notas_time.append("Ninguém do seu time é tanque até agora.")
     if "engage" in precisa: notas_time.append("Falta quem inicie luta no seu time.")
-    return {"rival": rival, "lista": res[:top_n], "time": notas_time, "perfil_inimigo": i, "duvida": duvida}
+    return {"rival": rival, "lista": res[:top_n], "time": notas_time, "perfil_inimigo": i, "duvida": duvida,
+            "blind": provaveis}
 
 
 # ---------------------------------------------------------------- runas
@@ -992,6 +1046,36 @@ def _primeiro_item(campeao, rival, tenho, nucleo):
     return i, f"Primeiro item é pra ganhar a lane contra {rival}. O resto do time deles fica pro segundo item."
 
 
+# o que a runa principal do rival diz sobre a lane (o jogo mostra ela no TAB)
+RUNA_RIVAL = {
+    8369: ("First Strike", "ganha ouro quando abre a troca. Não deixa ele bater primeiro de graça: espera ele entrar e responde."),
+    8005: ("Press the Attack", "três acertos seguidos e você toma mais dano. Sai da troca antes do terceiro."),
+    8008: ("Lethal Tempo", "fica mais forte quanto mais a troca dura. Troca curta e sai."),
+    8021: ("Fleet Footwork", "cura e corre no ataque carregado. Poke não resolve, a lane se decide no all-in."),
+    8010: ("Conqueror", "troca longa é dele. Faz troca curta, ainda mais antes dos itens."),
+    8112: ("Electrocute", "explode em troca curta. Não fica parado na frente dele com o combo dele pronto."),
+    8128: ("Dark Harvest", "fica mais forte a cada abate. Não morre pra ele cedo."),
+    9923: ("Hail of Blades", "os três primeiros ataques saem rápidos. Do 1 ao 3 ele ganha troca curta."),
+    8214: ("Summon Aery", "poke em toda troca. Farma atrás da wave e entra quando ele errar."),
+    8229: ("Arcane Comet", "poke com habilidade. Anda de lado e não fica parado na linha dele."),
+    8230: ("Phase Rush", "foge rápido depois de três acertos. Não persegue ele pra longe da sua torre."),
+    8437: ("Grasp of the Undying", "ganha troca e vida a cada ataque carregado. Não deixa ele bater de graça."),
+    8439: ("Aftershock", "fica muito resistente logo depois de te prender. Espera passar pra soltar o dano."),
+    8465: ("Guardian", "joga pra proteger o time. Na lane ele é passivo: farma e empurra."),
+    8351: ("Glacial Augment", "deixa lento em todo controle. Não troca perto dele sem ter como sair."),
+    8360: ("Unsealed Spellbook", "troca de feitiço no meio do jogo. Olha o que ele tem quando volta pra base."),
+}
+
+
+def aviso_runa(rival, ks):
+    """{id, nome, frase} do que a runa principal do rival muda na lane, ou None."""
+    if not rival or not ks or ks not in RUNA_RIVAL:
+        return None
+    en, frase = RUNA_RIVAL[ks]
+    nome = (PATCH.runas.get(ks) if PATCH else None) or en
+    return {"id": ks, "nome": nome, "frase": f"{rival} tá de {nome}: {frase}"}
+
+
 def analise_ao_vivo(campeao, jogo, rival_nome=None, foco=None):
     """Lê a partida e diz: você está na frente ou atrás, quem está forte, qual o próximo item e por quê.
     Leva em conta o que você já comprou: item começado, armadura × resistência mágica e o que mais ganha com o campeão.
@@ -1224,7 +1308,8 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None, foco=None):
     opcoes = sorted(candidatos, key=lambda i: -(wr(i) or 0))[:3]
 
     combina = sinergias(campeao, list(tenho) + ([item] if item else []), ks, 3, excluir={item} | set(opcoes))
-    base = {"share_ap": share_time, "amassando": amassando, "estilo": estilo, "foco": "lane" if (lane or foco_lane) else "time", "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
+    base = {"runa_rival": aviso_runa(rnome, (rival or {}).get("keystone")),
+            "share_ap": share_time, "amassando": amassando, "estilo": estilo, "foco": "lane" if (lane or foco_lane) else "time", "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
             "opcoes": opcoes, "numeros": stats_item(campeao, item, rnome) if item else None}
     if not item:
         return {**base, "item": None, "porque": "Build completa.", "agora": None, "dica_ouro": ""}
