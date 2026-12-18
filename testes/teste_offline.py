@@ -238,11 +238,30 @@ def main():
     assert an["item"] == 3010 and "Fecha" in an["porque"], an
     # muita armadura e nenhuma resistência mágica contra time meio mágico -> resistência mágica
     j3 = json.loads(json.dumps(j)); j3["meu"]["itens"] = [3000, 3004, 3003]; j3["meu"]["abates"] = 0; j3["meu"]["nivel"] = 8
-    j3["inimigos"] = [{"campeao": "Irelia", "posicao": "TOP", "itens": [], "abates": 1, "mortes": 1, "nivel": 8},
+    j3["inimigos"] = [{"campeao": "Irelia", "posicao": "TOP", "itens": [3002, 3001], "abates": 1, "mortes": 1, "nivel": 8},
                       {"campeao": "Syndra", "posicao": "MIDDLE", "itens": [], "abates": 1, "mortes": 1, "nivel": 8}]
     j3["tempo"] = 1200
     an = motor.analise_ao_vivo("Poppy", j3)
     assert an["item"] == 3010 and "resistência mágica" in an["porque"], an
+    # primeiro item é pra lane: time deles mágico, mas o rival (Irelia) é físico -> nada de item de resistência mágica
+    j5 = json.loads(json.dumps(j)); j5["meu"]["itens"] = [3006]; j5["meu"]["abates"] = 0; j5["meu"]["nivel"] = 6
+    j5["tempo"] = 420
+    j5["inimigos"] = [{"campeao": "Irelia", "posicao": "TOP", "itens": [], "abates": 1, "mortes": 1, "nivel": 6},
+                      {"campeao": "Syndra", "posicao": "MIDDLE", "itens": [3009], "abates": 3, "mortes": 0, "nivel": 7},
+                      {"campeao": "Ahri", "posicao": "JUNGLE", "itens": [3009], "abates": 2, "mortes": 0, "nivel": 6}]
+    an = motor.analise_ao_vivo("Poppy", j5)
+    assert an["share_ap"] > 0.6 and an["item"] == 3000 and "Irelia" in an["porque"] and "lane" in an["porque"], an
+    # amassando a lane e ninguém deles forte: sem item de defesa, segue a build
+    j6 = json.loads(json.dumps(j5)); j6["tempo"] = 1300
+    j6["meu"]["itens"] = [3000, 3004]; j6["meu"]["abates"] = 8; j6["meu"]["mortes"] = 0; j6["meu"]["nivel"] = 14
+    for e in j6["inimigos"]:
+        e["abates"], e["mortes"], e["nivel"] = 1, 4, 10
+    an = motor.analise_ao_vivo("Poppy", j6)
+    assert an["amassando"] and an["item"] not in (3010, 3003) and "amassando" in an["porque"], an
+    # amassando, mas a Syndra tá forte: aí sim defesa contra ela
+    j6["inimigos"][1].update(abates=9, mortes=0, itens=[3009, 3009], nivel=15)
+    an = motor.analise_ao_vivo("Poppy", j6)
+    assert an["item"] == 3010 and "Syndra" in an["porque"], an
     motor.configurar(pat, st); assert motor.tabela_itens("Poppy", "Irelia")["nucleo"]; motor.configurar(pat, None)
 
     # sinergia: itens feitos juntos (Heartsteel só sai junto com Sunfire nas vitórias) e a runa principal
@@ -403,6 +422,21 @@ def main():
     coletor.abrir_banco(os.path.join(tmp, "p2.db")).close()
     import icones
     assert icones.habilidades(None, "Poppy") is None
+    # quem é o top deles: o time inteiro junto, e dúvida quando dois podem ser
+    rotas_antes = motor._rotas
+    tab_rotas = {"Nami": {"UTILITY": .98}, "Corki": {"MIDDLE": .6, "BOTTOM": .38},
+                 "Irelia": {"TOP": .66, "MIDDLE": .32}, "Gwen": {"TOP": .64, "JUNGLE": .34}, "Darius": {"TOP": .97}}
+    motor._rotas = lambda n: {r: tab_rotas.get(n, {}).get(r, 0.005) for r in motor.ROTAS}
+    cand = dict(motor.candidatos_top(["Nami", "Corki", "Irelia", "Gwen"]))
+    assert cand["Irelia"] > cand["Gwen"] > 0.2 and "Nami" not in cand, cand   # o 5º ainda pode ser o top
+    assert [n for n, _ in motor.duvida_top(["Nami", "Corki", "Irelia", "Gwen"])] == sorted(cand, key=lambda n: -cand[n])[:2]
+    assert motor.duvida_top(["Nami", "Corki", "Darius", "Gwen"]) == []        # Darius é top quase certo
+    assert motor.inimigo_top(["Nami", "Corki", "Darius", "Gwen"]) == "Darius"
+    r = motor.recomendar({"aliados": [], "inimigos": ["Nami", "Corki", "Irelia", "Gwen"]})
+    assert r["duvida"] and any(m.startswith("Se for Gwen") for m in r["lista"][0]["motivos"]), r["lista"][0]["motivos"]
+    r = motor.recomendar({"aliados": [], "inimigos": ["Nami", "Corki", "Irelia", "Gwen"], "inimigo_top": "Gwen"})
+    assert r["rival"] == "Gwen" and not r["duvida"]                           # você confirmou: sem dúvida
+    motor._rotas = rotas_antes
     # jungle
     assert motor.jungler(["Syndra", "Viego"]) == "Viego"
     fr = motor.jungle("Poppy", "Lee Sin", "Elise", "Irelia")

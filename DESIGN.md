@@ -9,8 +9,11 @@ Tema escuro, neutro e um pouco frio, com dourado como única cor de marca.
 | Token | Hex | Uso |
 |---|---|---|
 | `bg` | `#101216` | fundo da janela |
-| `sup` | `#191c22` | caixas, blocos de número, cartões |
-| `sup2` | `#23272f` | superfície acima da caixa; ícone sem imagem |
+| `card` | `#181b21` | fundo do cartão (cada assunto da tela) |
+| `borda` | `#23272e` | borda de 1 px do cartão e divisória dentro dele |
+| `tile` | `#20242b` | bloco dentro do cartão: número, ban, anotação, fase de troca, sua linha no placar |
+| `tile2` | `#2a2f38` | dentro do bloco: campo de texto, botão secundário |
+| `sup` / `sup2` | `#191c22` / `#23272f` | janela de configurações, ícone sem imagem |
 | `linha` | `#262a32` | separadores finos |
 | `txt` | `#eceae4` | texto principal (branco quente) |
 | `mut` | `#8b8f98` | texto secundário, títulos de seção, aba inativa |
@@ -29,7 +32,7 @@ Regras:
 
 ### Gráficos (`VIZ`)
 
-Validados com a skill dataviz contra o fundo `#191c22` (modo escuro).
+Validados com a skill dataviz contra o fundo `#191c22` (modo escuro); o cartão (`#181b21`) é praticamente o mesmo fundo.
 
 | Token | Hex | Uso |
 |---|---|---|
@@ -63,24 +66,35 @@ Não usar menos que 8 fora dos eixos dos gráficos.
 
 ## Espaço
 
-- Margem lateral da janela: 20 px (todo `_secao` usa `padx=20`).
-- Entre seções: 18 px no padrão; 26 px antes de uma seção que abre um assunto novo.
-- Dentro da caixa (`_caixa`): 14 × 12 px.
-- Título de seção até o conteúdo: 8 px.
-- Linhas de uma lista: 2 a 6 px.
+- Margem da janela `M` = 16 px; espaço entre cartões e entre as colunas `G` = 12 px.
+- Dentro do cartão: 16 × 14 px. Do título do cartão até o conteúdo: 10 px.
+- Dentro do bloco (`_caixa`, `tile`): 12 × 10 px; entre blocos lado a lado: 6 a 8 px.
+- Linhas de uma lista: 3 a 10 px.
+
+## Layout
+
+`_preparar_layout()` monta três áreas a cada tela: **topo** (faixa inteira), **esq** e **dir** (as duas colunas) e **base** (faixa inteira). Com a área de conteúdo a partir de `LARGA` = 720 px (vezes o zoom do Windows), são duas colunas do mesmo tamanho; abaixo disso, esq e dir viram uma coluna só, na ordem esq e depois dir. Mudar a largura refaz a tela. A janela abre com 880 × 800 e guarda o tamanho e a posição em `geo`.
+
+Onde vai cada coisa:
+- **Espera**: título no topo; revisão da última partida na esquerda; Rumo ao Mestre, pool, bans e o seu histórico na direita.
+- **Pick**: rival, o cartão principal (campeão, veredito, números e "Ver runas") e o porquê na esquerda; bans, anotação e "Também dá" na direita.
+- **Runas**: runas na esquerda; feitiços e habilidades na direita.
+- **Itens**: começo, ordem e a tabela de itens (com botas) na esquerda; contra o rival, o que combina, situacionais e "Mandar build pro LoL" na direita.
+- **Lane**: o plano, "Quando trocar" e o jungle na esquerda; anotação, os dois times e a composição na direita.
+- **Agora**: você contra o rival e o ouro no topo; o próximo item na esquerda; dano deles e o que combina na direita; o placar dos 10 na base (largura toda).
 
 ## Componentes
 
-- **Seção** (`_secao`): sem moldura. Título pequeno em maiúsculas e o conteúdo embaixo. É o bloco básico de toda tela.
-- **Caixa** (`_caixa`): fundo `sup`, sem borda. Para agrupar o que se lê junto (número + legenda, cartão de ban).
+- **Cartão** (`_secao(titulo, meta=…, col=…)`): fundo `card`, borda de 1 px `borda`, título pequeno em maiúsculas (`mut`) e, à direita, um detalhe opcional (`meta`: "58 jogos de Poppy", "1 de 20"). Um assunto por cartão. É o bloco básico de toda tela; `cartao=False` dá um bloco sem fundo.
+- **Bloco** (`_caixa`): fundo `tile`, sem borda, dentro do cartão. Para o que se lê junto (número + legenda, ban, anotação, o que dá pra comprar agora).
 - **Abas** (`_desenhar_abas`): texto simples, a ativa em `txt` com sublinhado dourado de 2 px; as outras em `mut`. Draft: Pick, Runas, Itens, Lane. Partida: Agora, Itens, Lane.
 - **Botão** (`Botao`): fundo liso (dourado no principal) com texto escuro `#14110a`, clareia 15% ao passar o mouse. Sem borda, sem sombra.
 - **Link de ação**: texto em `link`, mão no cursor. Para ações secundárias.
 - **Ícone** (`_icone`): caixa de tamanho fixo para alinhar ícones de tamanhos diferentes; sem imagem, mostra a inicial em `mut` sobre `sup2`. Borda colorida de 2 px só para marcar estado (ex.: item que você já tem).
-- **Bloco de número** (`_numero`): número grande em cima, legenda pequena embaixo, referência do elo em `mut`. A cor do número diz bom/ruim; com poucos jogos fica cinza.
-- **Selo** (você / rival / parelho): texto curto colorido em "Quando trocar".
+- **Blocos de número** (`_numeros`), lado a lado e do mesmo tamanho: número grande em cima, legenda pequena embaixo, referência do elo em `mut`. A cor do número diz bom/ruim; com poucos jogos fica cinza.
+- **Fase de troca** ("Quando trocar"): um bloco por fase, com a fase, quando, quem é mais forte (colorido, à direita) e a frase embaixo.
 - **Marcador**: bolinha ● (F 8) na cor do tom (`bom`, `med` ou `ruim`) e a frase em `txt`, para listas de risco (jungle) e os porquês da revisão. Só a bolinha leva cor, nunca a frase inteira.
-- **Gráfico** (`_canvas`): Canvas com dica de mouse; altura fixa e largura da janela.
+- **Gráfico** (`_canvas`): Canvas com dica de mouse; altura fixa e a largura do cartão.
 - **Janela pequena** (`_tela_compacta`): ícone do próximo item, "COMPRA AGORA" ou "PRÓXIMO ITEM", o nome, o ouro e o link "abrir tudo". Nada além disso.
 
 ## Escrita na tela
@@ -92,5 +106,5 @@ Ver PRODUCT.md, "Tom de voz". Títulos de seção são substantivos curtos ("Sua
 - Gradiente, sombra, brilho, borda arredondada falsa, ícone decorativo.
 - Mais de um botão dourado na mesma tela.
 - Cor como única informação.
-- Tabelas largas: a janela tem 480 px. Preferir blocos de número e listas.
+- Tabelas largas numa coluna: uma coluna tem uns 400 px. O que precisa de largura (o placar) vai na base.
 - Texto em inglês na interface.

@@ -119,19 +119,56 @@ def fonte_stats():
 
 # ---------------------------------------------------------------- análise do draft
 
+ROTAS = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+
+
+def _rotas(nome):
+    """Chance de o campeão ir em cada rota: pelas partidas do patch (30+ jogos) ou pela ordem das rotas na base."""
+    pos = STATS.get("posicoes", {}).get(str(_cid(nome))) if (STATS and PATCH) else None
+    if pos and sum(pos.values()) >= 30:
+        tot = sum(pos.values())
+        return {r: (pos.get(r, 0) + 0.5) / (tot + 2.5) for r in ROTAS}
+    letras = [x for x in info(nome)["roles"] if x in "tjmas"]
+    peso = {r: 0.02 for r in ROTAS}
+    for k, l in enumerate(letras):
+        peso[{v: k_ for k_, v in POS_ROTA.items()}[l]] = (0.7, 0.25, 0.1, 0.05, 0.05)[k]
+    tot = sum(peso.values())
+    return {r: v / tot for r, v in peso.items()}
+
+
+def candidatos_top(inimigos):
+    """Quem pode ser o top deles, com a chance de cada um. Olha o time inteiro junto: se a Irelia e a Gwen
+    jogam de top, mas o Corki tá no meio, a Irelia não tem pra onde ir... e vice-versa. Soma todas as formas
+    de dividir as rotas entre os campeões já escolhidos (quem ainda não escolheu fica com a rota que sobrar)."""
+    from itertools import permutations
+    nomes = [n for n in inimigos if n][:5]
+    if not nomes:
+        return []
+    probs = [_rotas(n) for n in nomes]
+    top, total = [0.0] * len(nomes), 0.0
+    for rotas in permutations(ROTAS, len(nomes)):
+        w = 1.0
+        for p, r in zip(probs, rotas):
+            w *= p[r]
+        total += w
+        if "TOP" in rotas:
+            top[rotas.index("TOP")] += w
+    if not total:
+        return []
+    out = [(n, t / total) for n, t in zip(nomes, top)]
+    return sorted((x for x in out if x[1] >= 0.05), key=lambda x: -x[1])
+
+
 def inimigo_top(inimigos):
-    """Adivinha quem vai para o top no time inimigo."""
-    melhor, peso = None, 0
-    for n in inimigos:
-        share = _top_share(n)
-        if share is not None:
-            p = share * 3
-        else:
-            r = info(n)["roles"]
-            p = (3 - r.index("t") * 0.8) / 3 if "t" in r else 0
-        if p > peso and p > 0.15:
-            melhor, peso = n, p
-    return melhor
+    """Adivinha quem vai para o top no time inimigo (o mais provável, se tiver chance de verdade)."""
+    c = candidatos_top(inimigos)
+    return c[0][0] if c and c[0][1] >= 0.25 else None
+
+
+def duvida_top(inimigos):
+    """Quando dois campeões deles podem ser o top: [(nome, chance)] dos que têm 20%+; senão, lista vazia."""
+    c = [x for x in candidatos_top(inimigos) if x[1] >= 0.2]
+    return c[:3] if len(c) >= 2 and c[0][1] < 0.75 else []
 
 
 def analisar_times(aliados, inimigos):
@@ -268,6 +305,8 @@ def recomendar(estado, top_n=8):
     aliados = estado.get("aliados", [])
     inimigos = estado.get("inimigos", [])
     rival = estado.get("inimigo_top") or inimigo_top(inimigos)
+    # sem certeza do top deles (ninguém confirmou): o pick tem que aguentar todos os que podem ser
+    duvida = [] if estado.get("inimigo_top") else duvida_top(inimigos)
     a, i, precisa = analisar_times(aliados, inimigos)
     indisponivel = {norm(x) for x in aliados + inimigos + estado.get("banidos", [])}
     dono = estado.get("dono")
@@ -282,7 +321,17 @@ def recomendar(estado, top_n=8):
             continue
         ci = info(c)
         mot, dados = [], None
-        if rival:
+        if duvida:
+            notas = [(matchup(c, n), p) for n, p in duvida]
+            ptot = sum(p for _, p in duvida)
+            media = sum(m[0] * p for m, p in notas) / ptot
+            pior = min(m[0] for m, _ in notas)
+            base = 0.6 * media + 0.4 * pior      # pesa o pior caso: melhor um pick que aguenta os dois
+            (_, mot, dados) = notas[0][0]
+            mot = list(mot)
+            for (m, p), (n, _) in zip(notas, duvida):
+                mot.append(f"Se for {n} ({p:.0%} de chance): {rotulo(m[0]).lower()}.")
+        elif rival:
             base, mot, dados = matchup(c, rival)
         else:
             base = 0.6 if "b" in ci["tags"] else 0.0
@@ -334,7 +383,7 @@ def recomendar(estado, top_n=8):
     if "ad" in precisa: notas_time.append("Seu time tá quase todo mágico. Dano físico no top ajuda.")
     if "front" in precisa: notas_time.append("Ninguém do seu time é tanque até agora.")
     if "engage" in precisa: notas_time.append("Falta quem inicie luta no seu time.")
-    return {"rival": rival, "lista": res[:top_n], "time": notas_time, "perfil_inimigo": i}
+    return {"rival": rival, "lista": res[:top_n], "time": notas_time, "perfil_inimigo": i, "duvida": duvida}
 
 
 # ---------------------------------------------------------------- runas
@@ -512,7 +561,7 @@ def build(campeao, perfil_inimigo, rival):
         txt = " → ".join(f"{PATCH.itens.get(x['id'], {}).get('nome', x['id'])} ({x['jogos'] / st['jogos']:.0%})" for x in tops)
         linhas.append(("Núcleo do patch", txt + "  (% = em quantos jogos aparece)"))
     else:
-        primeiro = _it("Hollow Radiance") if i["ap"] > i["ad"] else _it("Sunfire Aegis")
+        primeiro = _it(_primeiro_base(i, rival))
         if c["name"] in BUILDS:
             nucleo = [primeiro if x == "@PRIMEIRO" else _it(x) for x in BUILDS[c["name"]]]
         elif "f" in c["tags"]:
@@ -569,13 +618,21 @@ def _arvore(iid, prof=3):
     return out
 
 
-def _nucleo_ids(campeao, perfil):
+def _primeiro_base(perfil, rival=None):
+    """Primeiro item de tanque sem dados. O primeiro item é comprado na lane, então quem decide é o rival;
+    sem rival, o time deles."""
+    if rival:
+        return "Hollow Radiance" if info(rival)["dmg"] == "AP" else "Sunfire Aegis"
+    return "Hollow Radiance" if perfil["ap"] > perfil["ad"] else "Sunfire Aegis"
+
+
+def _nucleo_ids(campeao, perfil, rival=None):
     """Ids do núcleo da build: o do patch (estatísticas) ou o da base de conhecimento."""
     st = _st(campeao)
     if st and st.get("itens"):
         return [x["id"] for x in st["itens"][:4]]
     c = info(campeao)
-    primeiro = "Hollow Radiance" if perfil["ap"] > perfil["ad"] else "Sunfire Aegis"
+    primeiro = _primeiro_base(perfil, rival)
     if c["name"] in BUILDS:
         nomes = [primeiro if x == "@PRIMEIRO" else x for x in BUILDS[c["name"]]]
     elif "f" in c["tags"]:
@@ -903,6 +960,28 @@ def sinergias(campeao, base, keystone=None, n=3, excluir=()):
     return out[:n]
 
 
+def _primeiro_item(campeao, rival, tenho, nucleo):
+    """O primeiro item lendário pensado na lane: o que mais ganha contra esse rival, senão o primeiro que mais ganha
+    com o campeão, senão o primeiro do núcleo. (id, porquê)"""
+    it = PATCH.itens
+    ok = lambda i: i not in tenho and (it.get(i) or {}).get("lendario")
+    o = ordem_itens(campeao, rival) or {}
+    contra = [x for x in o.get("contra", []) if x[1] >= 8 and ok(x[0])]
+    if contra:
+        i, j, v = contra[0]
+        return i, f"Primeiro item é pra lane. Contra {rival}, quem começa com {it[i]['nome']} ganha {v / j:.0%} ({j} jogos)."
+    # só o que é comum de verdade (10% das partidas): um item com 16 jogos e 69% é acaso, não build
+    prim = [x for x in o.get("primeiro", []) if x[1] >= max(10, 0.1 * o.get("jogos", 0)) and ok(x[0])]
+    if prim:
+        i, j, v = prim[0]
+        return i, (f"Primeiro item é pra ganhar a lane contra {rival}. {it[i]['nome']} é o primeiro que mais ganha "
+                   f"com {info(campeao)['name']} ({v / j:.0%} em {j}). O resto do time deles fica pro segundo item.")
+    i = next((x for x in nucleo if ok(x)), None)
+    if i is None:
+        return None, None
+    return i, f"Primeiro item é pra ganhar a lane contra {rival}. O resto do time deles fica pro segundo item."
+
+
 def analise_ao_vivo(campeao, jogo, rival_nome=None):
     """Lê a partida e diz: você está na frente ou atrás, quem está forte, qual o próximo item e por quê.
     Leva em conta o que você já comprou: item começado, armadura × resistência mágica e o que mais ganha com o campeão.
@@ -920,9 +999,10 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
         if cura:
             curam.append(e["campeao"])
         ameacas.append({"campeao": e["campeao"], "forca": e_ap + e_ad, "magico": e_ap >= e_ad, "ouro": _valor(e),
+                        "ap": e_ap, "ad": e_ad, "cura": bool(cura),
                         "itens": sum(1 for i in e["itens"] if (it.get(i) or {}).get("lendario")),
                         "abates": e["abates"], "mortes": e["mortes"], "nivel": e.get("nivel", 1)})
-    share_ap = ap / ((ap + ad) or 1)
+    share_ap = share_time = ap / ((ap + ad) or 1)
     ameacas.sort(key=lambda x: -x["forca"])
     pior = ameacas[0]
 
@@ -930,7 +1010,7 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     rival = next((e for e in jogo["inimigos"] if e.get("posicao") == "TOP"), None) or \
         next((e for e in jogo["inimigos"] if e["campeao"] == rival_nome), None)
     rnome = rival["campeao"] if rival else rival_nome
-    situacao, texto_sit = "parelho", ""
+    situacao, texto_sit, dif = "parelho", "", 0
     if rival:
         dif = _valor(eu) - _valor(rival) + 350 * (eu.get("nivel", 1) - rival.get("nivel", 1)) \
             + 300 * ((eu["abates"] - eu["mortes"]) - (rival["abates"] - rival["mortes"]))
@@ -941,6 +1021,8 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
             situacao, texto_sit = "atras", f"Você tá atrás de {r}. Segura a lane, farma perto da torre e não troca sem a jungle."
         else:
             texto_sit = f"Lane parelha contra {r}."
+        if dif >= 2500:
+            texto_sit = f"Você tá amassando {r}."
 
     tenho = set(eu["itens"])
     ks = eu.get("keystone")
@@ -951,7 +1033,24 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     tanque = "f" in c["tags"] or c["name"] in BUILDS
     tempo = jogo.get("tempo", 0)
     perfil = analisar_times([], [e["campeao"] for e in jogo["inimigos"]])[1]
-    nucleo = _nucleo_ids(campeao, perfil)
+    nucleo = _nucleo_ids(campeao, perfil, rnome)
+    # primeiro item: ainda é a lane, e quem te bate é o rival, não o time deles
+    lane = n_lend == 0 and tempo < 840
+    r_ap = None
+    if rival:
+        r_ap = _dano_de(rival)[0] >= _dano_de(rival)[1]
+    elif rnome:
+        r_ap = info(rnome)["dmg"] == "AP"
+    # amassando a lane: defesa só contra quem tá forte de verdade
+    amassando = situacao == "frente" and dif >= 2500
+    meu_ouro = _valor(eu)
+    perigosos = [a for a in ameacas if a["abates"] >= a["mortes"] + 2 or a["ouro"] >= 0.9 * meu_ouro]
+    if amassando:
+        p_ap, p_ad = sum(a["ap"] for a in perigosos), sum(a["ad"] for a in perigosos)
+        share_def = p_ap / ((p_ap + p_ad) or 1)
+    else:
+        share_def = share_ap
+    defender = not amassando or bool(perigosos)
 
     def wr(i):
         g = stats_item(campeao, i, rnome)["geral"]
@@ -975,10 +1074,14 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     item = porque = None
     # 1) botas
     if not tem_bota and (n_lend >= 1 or tempo >= 600):
-        nome = "Mercury's Treads" if share_ap >= 0.55 else "Plated Steelcaps"
-        item = _iid(nome)
-        porque = (f"{share_ap:.0%} do dano deles é mágico, e as Mercúrio ainda dão tenacidade." if share_ap >= 0.55
-                  else f"{1 - share_ap:.0%} do dano deles é físico.")
+        if lane and r_ap is not None:
+            item = _iid("Mercury's Treads" if r_ap else "Plated Steelcaps")
+            porque = f"Ainda é a lane, e o dano de {rnome} é {'mágico' if r_ap else 'físico'}."
+        else:
+            nome = "Mercury's Treads" if share_ap >= 0.55 else "Plated Steelcaps"
+            item = _iid(nome)
+            porque = (f"{share_ap:.0%} do dano deles é mágico, e as Mercúrio ainda dão tenacidade." if share_ap >= 0.55
+                      else f"{1 - share_ap:.0%} do dano deles é físico.")
     # 2) item já começado: fecha ele primeiro
     if not item:
         sensatos = set(nucleo) | {i for i in (_iid(n) for n in LISTA_MR + LISTA_AR + LISTA_CURA) if i}
@@ -996,12 +1099,22 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
             ja, item = max(comeco)
             partes = [it[x]["nome"] for x in tenho if x in set(_arvore(item)) and not it[x]["lendario"]]
             porque = f"Você já tem {', '.join(partes)}. Fecha {it[item]['nome']} antes de começar outro."
-    # 3) anticura
-    if not item and len(curam) >= 2 and not nomes_en & ANTICURA and (n_lend >= 1 or tempo >= 900):
+    # 2b) primeiro item: pra ganhar (ou segurar) a lane contra o rival
+    if not item and lane and rnome:
+        if situacao == "atras" and r_ap is not None:
+            item = melhor(LISTA_MR if r_ap else LISTA_AR)
+            if item:
+                porque = f"{rnome} tá te matando. Defesa contra o dano {'mágico' if r_ap else 'físico'} dele antes de tudo."
+        if not item:
+            item, porque = _primeiro_item(campeao, rnome, tenho, nucleo)
+    # 3) anticura (amassando, só se quem cura tá forte)
+    curam_ok = [a["campeao"] for a in ameacas if a["cura"] and (not amassando or a in perigosos)]
+    if not item and len(curam_ok) >= 2 and not nomes_en & ANTICURA and (n_lend >= 1 or tempo >= 900):
+        curam = curam_ok
         item = melhor(LISTA_CURA)
         porque = f"{' e '.join(curam[:2])} curam muito. Sem anticura, as lutas longas são deles."
     # 4) na frente: o problema é o mais forte deles; atrás: aguentar o rival
-    if not item and n_lend >= 1 and situacao == "frente" and pior["campeao"] != rnome:
+    if not item and n_lend >= 1 and situacao == "frente" and pior["campeao"] != rnome and pior in perigosos:
         item = melhor(LISTA_MR if pior["magico"] else LISTA_AR)
         if item:
             porque = (f"Sua lane tá ganha. Agora quem pode virar o jogo é {pior['campeao']} "
@@ -1013,7 +1126,8 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
         if item:
             porque = f"{rival['campeao']} tá te matando. Defesa contra o dano {'mágico' if r_ap else 'físico'} dele antes de tudo."
     # 5) equilibra as suas defesas com o dano deles
-    if not item and (n_lend >= 1 or tempo >= 900):
+    if not item and defender and (n_lend >= 1 or tempo >= 900):
+        share_ap = share_def
         ar, mr = _defesas(tenho)
         if share_ap >= 0.45 and mr < 0.6 * ar and ar >= 800:
             item = melhor(LISTA_MR)
@@ -1023,7 +1137,8 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
             item = melhor(LISTA_AR)
             porque = (f"Você já tem {mr} de ouro em resistência mágica e só {ar} em armadura, "
                       f"mas {1 - share_ap:.0%} do dano deles é físico.")
-    forte = n_lend >= 1 or share_ap >= 0.7 or share_ap <= 0.3
+    share_ap = share_def
+    forte = defender and (n_lend >= 1 or share_ap >= 0.7 or share_ap <= 0.3)
     if not item and forte and share_ap >= 0.6:
         item = melhor(LISTA_MR)
         porque = f"{share_ap:.0%} do dano deles é mágico" + (f", e {pior['campeao']} é quem mais bate." if pior["magico"] else ".")
@@ -1040,7 +1155,10 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
             k = max(range(len(faltam)), key=lambda k: notas[k][0] - 0.25 * k)
             item, mot = faltam[k], notas[k][1]
             extra = (" " + mot[0]) if mot and n_lend >= 1 else ""
-        if 0.4 < share_ap < 0.6:
+        if not defender:
+            porque = (f"Você tá amassando {rnome} e ninguém deles tá forte. Item de defesa agora é ouro parado: "
+                      f"fecha o que te deixa mais forte." + extra)
+        elif 0.4 < share_ap < 0.6:
             porque = "O dano deles tá dividido. Segue a build principal." + extra
         else:
             tipo = "mágico" if share_ap >= 0.6 else "físico"
@@ -1057,7 +1175,7 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     opcoes = sorted(candidatos, key=lambda i: -(wr(i) or 0))[:3]
 
     combina = sinergias(campeao, list(tenho) + ([item] if item else []), ks, 3, excluir={item} | set(opcoes))
-    base = {"share_ap": share_ap, "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
+    base = {"share_ap": share_time, "amassando": amassando, "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
             "opcoes": opcoes, "numeros": stats_item(campeao, item, rnome) if item else None}
     if not item:
         return {**base, "item": None, "porque": "Build completa.", "agora": None, "dica_ouro": ""}
@@ -1094,7 +1212,10 @@ def ordem_itens(campeao, rival=None):
         return None
     ok = lambda i: i in PATCH.itens
     chave = lambda x: -_enc(x[1], x[2], k=10)
-    prim = sorted([(x["id"], x["jogos"], x["vitorias"]) for x in ln.get("primeiro", []) if ok(x["id"])], key=chave)
+    # primeiro item raro (menos de 10% das partidas) vai pro fim: winrate alta em poucos jogos é acaso
+    raro = lambda x: x[1] < max(10, 0.1 * ln.get("jogos", 0))
+    prim = sorted([(x["id"], x["jogos"], x["vitorias"]) for x in ln.get("primeiro", []) if ok(x["id"])],
+                  key=lambda x: (raro(x), chave(x)))
     seq = sorted([(x["ids"], x["jogos"], x["vitorias"]) for x in ln.get("seq", []) if all(map(ok, x["ids"]))],
                  key=chave)
     vs = []
