@@ -40,11 +40,15 @@ def criar_patch_falso(pasta):
                                             ("Jak'Sho, The Protean", 3200, []),
                                             ("Zhonya's Hourglass", 3250, ["SpellDamage", "Armor"]),   # 3009
                                             ("Kaenic Rookern", 2900, ["Health", "SpellBlock"]),       # 3010
-                                            ("Negatron Cloak", 850, ["SpellBlock"])]):                # 3011
+                                            ("Negatron Cloak", 850, ["SpellBlock"]),                  # 3011
+                                            ("Maw of Malmortius", 3100, ["Damage", "SpellBlock"]),    # 3012
+                                            ("Black Cleaver", 3000, ["Damage", "Health"])]):           # 3013
         itens[str(3000 + i)] = {"name": nome, "gold": {"total": ouro, "purchasable": True}, "tags": tags, "maps": {"11": True}}
     itens["3010"]["from"] = ["3011"]
     itens["3003"]["stats"] = {"FlatHPPoolMod": 350, "FlatArmorMod": 60}
     itens["3010"]["stats"] = {"FlatHPPoolMod": 400, "FlatSpellBlockMod": 80}
+    itens["3012"]["stats"] = {"FlatPhysicalDamageMod": 60, "FlatSpellBlockMod": 50}
+    itens["3013"]["stats"] = {"FlatPhysicalDamageMod": 40, "FlatHPPoolMod": 400}
     for lang in ("en_US", "pt_BR"):
         d = os.path.join(pasta, VERSAO, lang)
         os.makedirs(d, exist_ok=True)
@@ -262,6 +266,16 @@ def main():
     j6["inimigos"][1].update(abates=9, mortes=0, itens=[3009, 3009], nivel=15)
     an = motor.analise_ao_vivo("Poppy", j6)
     assert an["item"] == 3010 and "Syndra" in an["porque"], an
+    # lutador (já com Cutelo Negro) precisando de resistência mágica: item de lutador, não Rookern de tanque
+    j7 = json.loads(json.dumps(j6)); j7["meu"]["itens"] = [3013, 3004]
+    an = motor.analise_ao_vivo("Poppy", j7)
+    assert an["estilo"] == "ad" and an["item"] == 3012, an
+    # foco no rival pedido pelo jogador: ignora a Syndra forte e mira a Irelia
+    an = motor.analise_ao_vivo("Poppy", j7, foco="lane")
+    assert an["foco"] == "lane" and "Irelia" in an["porque"] and an["item"] != 3010, an
+    # foco no time no primeiro item: o primeiro item deixa de ser pensado na lane
+    an = motor.analise_ao_vivo("Poppy", j5, foco="time")
+    assert an["foco"] == "time" and "lane" not in an["porque"], an
     motor.configurar(pat, st); assert motor.tabela_itens("Poppy", "Irelia")["nucleo"]; motor.configurar(pat, None)
 
     # sinergia: itens feitos juntos (Heartsteel só sai junto com Sunfire nas vitórias) e a runa principal

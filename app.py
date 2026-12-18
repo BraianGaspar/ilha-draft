@@ -346,6 +346,7 @@ class App:
         self.retorno = {}           # "runas"/"feiticos" -> (campeão, texto, cor)
         self.ao_vivo = None         # partida em andamento (ao_vivo.ler)
         self.analise = None         # motor.analise_ao_vivo
+        self.foco_item = None       # None (automático), "lane" (itens pra ganhar do rival) ou "time"
         self.aba = {"draft": "Pick", "jogo": "Agora"}
         self.rev_idx = 0            # qual partida sua a revisão mostra (0 = a última)
         self.fim_partida = 0        # quando a última partida acabou (a revisão avisa enquanto ela não chega)
@@ -474,6 +475,7 @@ class App:
                     if dado != self.sessao:
                         if dado is None:  # o draft (ou a partida) acabou: a próxima começa do zero
                             self.manual, self.rival_forcado, self.retorno = False, None, {}
+                            self.foco_item = None
                             self.aba = {"draft": "Pick", "jogo": "Agora"}
                         comecou = bool(dado and dado.get("em_partida")) and not (self.sessao or {}).get("em_partida")
                         self.sessao = dado; mudou = True
@@ -481,7 +483,7 @@ class App:
                             self._entrar_compacto(render=False)
                 elif tipo == "ao_vivo":
                     self.ao_vivo = dado
-                    self.analise = motor.analise_ao_vivo(dado["meu"]["campeao"], dado, (self.res or {}).get("rival")) if dado else None
+                    self._analisar()
                     if dado and self._l_ouro is not None:
                         try: self._l_ouro.config(text=self._txt_ouro())
                         except tk.TclError: self._l_ouro = None
@@ -536,6 +538,27 @@ class App:
         return None, ""
 
     # -------------------------------------------------------------- desenho
+    def _analisar(self):
+        d = self.ao_vivo
+        self.analise = motor.analise_ao_vivo(d["meu"]["campeao"], d, (self.res or {}).get("rival"),
+                                             foco=self.foco_item) if d else None
+
+    def _mudar_foco(self, foco):
+        self.foco_item = foco
+        self._analisar()
+        self._render(forcar=True)
+
+    def _segmentado(self, pai, opcoes, atual, ao_escolher, bg):
+        """Botões lado a lado, um só aceso (o atual). opcoes: [(valor, texto)]."""
+        f = tk.Frame(pai, bg=COR["borda"], padx=1, pady=1)
+        for valor, txt in opcoes:
+            aceso = valor == atual
+            b = tk.Label(f, text=txt, bg=COR["tile2"] if aceso else bg, fg=COR["txt"] if aceso else COR["mut"],
+                         font=(FB if aceso else F, 9), padx=10, pady=3, cursor="hand2")
+            b.pack(side="left", padx=(0 if valor == opcoes[0][0] else 1, 0))
+            b.bind("<Button-1>", lambda e, v=valor: ao_escolher(v))
+        return f
+
     def _assin_vivo(self):
         a, j = self.analise, self.ao_vivo or {}
         gente = ([j["meu"]] if j.get("meu") else []) + j.get("aliados", []) + j.get("inimigos", [])
@@ -543,7 +566,7 @@ class App:
                         tuple(x["itens"])) for x in gente)
         if not a:
             return placar
-        return (placar, a["item"], a["agora"], a["porque"], round(a["share_ap"] * 50), a["situacao"],
+        return (placar, a["item"], a["agora"], a["porque"], round(a["share_ap"] * 50), a["situacao"], self.foco_item,
                 tuple(a.get("opcoes") or []), tuple(d["id"] for d in a.get("combina") or []),
                 a["dica_ouro"][:14] if a["agora"] else "")
 
@@ -1547,7 +1570,7 @@ class App:
 
         self._coluna("dir")
         if tab and tab.get("contra"):
-            s = self._secao(f"O que mais ganha contra {rv}")
+            s = self._secao(f"Contra {rv}", meta="o que o pessoal fez")
             self._tabela_de_itens(s, [(i, j, v, None) for i, j, v in tab["contra"]], tenho, com_uso=False)
         if vivo:
             a = self.analise or {}
@@ -1692,6 +1715,17 @@ class App:
         it = motor.PATCH.itens
         self._coluna("esq")
         s = self._secao("Compra agora" if a["agora"] == a["item"] and a["item"] else "Próximo item")
+        if rv:
+            # quem decide o item: o app, o rival de lane ou o time deles
+            fl = tk.Frame(s, bg=COR["card"]); fl.pack(fill="x", pady=(0, 12))
+            tk.Label(fl, text="Pensando em", bg=COR["card"], fg=COR["mut"], font=(F, 9)).pack(side="left", padx=(0, 8))
+            self._segmentado(fl, [(None, "auto"), ("lane", rv), ("time", "time deles")], self.foco_item,
+                             self._mudar_foco, COR["card"]).pack(side="left")
+            dica_foco = {None: f"No auto, o item agora é pensado {'em ' + rv if a.get('foco') == 'lane' else 'no time deles'}.",
+                         "lane": f"Itens pra ganhar de {rv}, no estilo da sua build.",
+                         "time": "Itens contra quem tá forte no time deles."}[self.foco_item]
+            tk.Label(s, text=dica_foco, bg=COR["card"], fg=COR["mut"], font=(F, 8)).pack(anchor="w", pady=(0, 12))
+            fl.pack_configure(pady=(0, 4))
         if a["item"]:
             l = tk.Frame(s, bg=COR["card"]); l.pack(fill="x")
             self._icone(l, "item", a["item"], it[a["item"]]["nome"], 56, borda=COR["ouro"]).pack(side="left", padx=(0, 14), anchor="n")
@@ -1719,14 +1753,14 @@ class App:
             cor = COR["bom"] if a["agora"] == a["item"] else COR["txt"]
             self._texto(l2, a["dica_ouro"], cor, (F, 10), folga=130).pack(side="left", fill="x")
             if a.get("opcoes"):
-                op = tk.Frame(s, bg=COR["card"]); op.pack(fill="x", pady=(12, 0))
-                tk.Label(op, text="Também serve", bg=COR["card"], fg=COR["mut"], font=(F, 9)).pack(side="left", padx=(0, 10))
+                tk.Label(s, text="TAMBÉM SERVE", bg=COR["card"], fg=COR["mut"], font=(FB, 8)).pack(anchor="w", pady=(14, 4))
                 for iid in a["opcoes"]:
-                    f = tk.Frame(op, bg=COR["card"]); f.pack(side="left", padx=(0, 10))
-                    self._icone(f, "item", iid, it[iid]["nome"], 26).pack(side="left", padx=(0, 4))
+                    f = tk.Frame(s, bg=COR["card"]); f.pack(fill="x", pady=2)
+                    self._icone(f, "item", iid, it[iid]["nome"], 26).pack(side="left", padx=(0, 10))
+                    tk.Label(f, text=it[iid]["nome"], bg=COR["card"], fg=COR["txt"], font=(F, 10)).pack(side="left")
                     g = motor.stats_item(c, iid, rv)["geral"]
                     txt, cor = self._wr_txt(g[0], g[1]) if g else ("–", COR["mut"])
-                    tk.Label(f, text=txt, bg=COR["card"], fg=cor, font=(FB, 9)).pack(side="left")
+                    tk.Label(f, text=txt, bg=COR["card"], fg=cor, font=(FB, 9)).pack(side="right")
         else:
             self._texto(s, a["porque"], COR["bom"], (FB, 11)).pack(anchor="w")
 

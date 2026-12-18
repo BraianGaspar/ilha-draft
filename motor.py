@@ -830,13 +830,17 @@ ESTILOS = {
                "Randuin's Omen", "Frozen Heart", "Kaenic Rookern", "Force of Nature", "Spirit Visage",
                "Warmog's Armor", "Heartsteel", "Abyssal Mask", "Iceborn Gauntlet"],
 }
+_NOME_ESTILO = {"ad": "lutador", "ap": "dano mágico", "tanque": "tanque"}
 _UNICOS = (3057, 3077)  # Sheen e Tiamat: não dá pra ter dois itens com o mesmo passivo
 
 
 def _estilo_item(iid):
     x = PATCH.itens.get(iid) or {}
     t = set(x.get("tags", []))
-    if "SpellDamage" in t:
+    st = x.get("stats", {})
+    # híbrido de lutador (Faca de Statikk, Pistola Laminar): dano físico e velocidade de ataque contam como lutador
+    hibrido = t & {"Damage", "AttackSpeed"} and st.get("FlatPhysicalDamageMod", 0) >= st.get("FlatMagicDamageMod", 0) > 0
+    if "SpellDamage" in t and not hibrido:
         return "ap"
     if t & {"Damage", "AttackSpeed", "CriticalStrike"}:
         return "ad"
@@ -854,6 +858,12 @@ def estilo_build(campeao, ids):
             soma[e] += PATCH.itens[i]["preco"]
     if any(soma.values()):
         return max(soma, key=soma.get)
+    # sem lendário ainda: o que o pessoal mais faz com o campeão no patch
+    st = _st(campeao)
+    for x in (st or {}).get("itens", [])[:3]:
+        e = _estilo_item(x["id"])
+        if e:
+            return e
     c = info(campeao)
     return "tanque" if "f" in c["tags"] or c["name"] in BUILDS else "ap" if c["dmg"] == "AP" else "ad"
 
@@ -982,11 +992,12 @@ def _primeiro_item(campeao, rival, tenho, nucleo):
     return i, f"Primeiro item é pra ganhar a lane contra {rival}. O resto do time deles fica pro segundo item."
 
 
-def analise_ao_vivo(campeao, jogo, rival_nome=None):
+def analise_ao_vivo(campeao, jogo, rival_nome=None, foco=None):
     """Lê a partida e diz: você está na frente ou atrás, quem está forte, qual o próximo item e por quê.
     Leva em conta o que você já comprou: item começado, armadura × resistência mágica e o que mais ganha com o campeão.
 
-    jogo: o que ao_vivo.ler() devolve. Retorna None sem dados do patch (os itens precisam do item.json)."""
+    jogo: o que ao_vivo.ler() devolve. foco: None (o app decide), "lane" (itens pra ganhar do rival) ou "time".
+    Retorna None sem dados do patch (os itens precisam do item.json)."""
     if not PATCH or not jogo or not jogo.get("inimigos"):
         return None
     it = PATCH.itens
@@ -1030,12 +1041,17 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     tem_bota = any((it.get(i) or {}).get("bota") for i in tenho)
     n_lend = sum(1 for i in tenho if (it.get(i) or {}).get("lendario"))
     c = info(campeao)
-    tanque = "f" in c["tags"] or c["name"] in BUILDS
+    # lutador ou tanque pelo que você já comprou: lutador que precisa de defesa faz item de lutador
+    estilo = estilo_build(campeao, tenho)
+    tanque = estilo == "tanque"
     tempo = jogo.get("tempo", 0)
     perfil = analisar_times([], [e["campeao"] for e in jogo["inimigos"]])[1]
     nucleo = _nucleo_ids(campeao, perfil, rnome)
     # primeiro item: ainda é a lane, e quem te bate é o rival, não o time deles
-    lane = n_lend == 0 and tempo < 840
+    lane = n_lend == 0 and tempo < 840 and foco != "time"
+    # foco no rival também no segundo item: lane ainda rolando e sem estar amassando (ou você pediu)
+    foco_lane = bool(rnome) and foco != "time" and not lane and n_lend <= 2 and (
+        foco == "lane" or (n_lend == 1 and tempo < 900 and situacao != "frente"))
     r_ap = None
     if rival:
         r_ap = _dano_de(rival)[0] >= _dano_de(rival)[1]
@@ -1056,20 +1072,34 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
         g = stats_item(campeao, i, rnome)["geral"]
         return _enc(g[0], g[1], k=15) if g and g[0] >= 15 else None
 
-    def melhor(nomes):
-        """Entre itens que resolvem o mesmo problema, o que mais ganha com o seu campeão (sem dados: o primeiro)."""
-        ids = [i for i in (_iid(n) for n in nomes) if i and i not in tenho]
+    def nota(i):
+        """Winrate com o campeão + o quanto combina com os seus itens e a runa."""
+        w = wr(i)
+        return (0 if w is None else (w - 0.5) * 20) + nota_sinergia(campeao, i, list(tenho), ks, estilo)[0]
+
+    st_c = _st(campeao) or {}
+
+    def melhor(nomes, atributo=None):
+        """Entre itens que resolvem o mesmo problema, o que mais ganha com o seu campeão e combina com a sua build.
+        atributo (ex.: FlatSpellBlockMod): soma os itens com ele que o pessoal faz com o campeão (5%+ dos jogos)."""
+        extra = []
+        if atributo and st_c.get("jogos"):
+            extra = [x["id"] for x in st_c.get("itens", [])[:20] if x["jogos"] >= 0.05 * st_c["jogos"]
+                     and (it.get(x["id"]) or {}).get("lendario") and (it[x["id"]].get("stats") or {}).get(atributo, 0) > 0
+                     and _estilo_item(x["id"]) in (estilo, None)]     # lutador não ganha item de tanque só porque é comum
+        ids = [i for i in dict.fromkeys(extra + [_iid(n) for n in nomes]) if i and i not in tenho and i in it]
         if not ids:
             return None
-        com = [i for i in ids if wr(i) is not None]
-        return max(com, key=wr) if com else ids[0]
+        return max(ids, key=lambda i: nota(i) - 0.05 * ids.index(i))
 
+    ap_build = estilo == "ap"
     LISTA_MR = (["Kaenic Rookern", "Force of Nature", "Spirit Visage", "Hollow Radiance"] if tanque else
-                ["Banshee's Veil"] if c["dmg"] == "AP" else ["Maw of Malmortius", "Spirit Visage", "Kaenic Rookern"])
+                ["Banshee's Veil", "Abyssal Mask"] if ap_build else
+                ["Maw of Malmortius", "Wit's End", "Spirit Visage", "Kaenic Rookern"])
     LISTA_AR = ((["Randuin's Omen", "Thornmail", "Frozen Heart"] if critam >= 2 else
                  ["Thornmail", "Frozen Heart", "Randuin's Omen", "Sunfire Aegis"]) if tanque else
-                ["Zhonya's Hourglass"] if c["dmg"] == "AP" else ["Death's Dance", "Sterak's Gage"])
-    LISTA_CURA = ["Thornmail"] if tanque else ["Morellonomicon"] if c["dmg"] == "AP" else ["Chempunk Chainsword", "Mortal Reminder"]
+                ["Zhonya's Hourglass"] if ap_build else ["Death's Dance", "Sterak's Gage", "Overlord's Bloodmail"])
+    LISTA_CURA = ["Thornmail"] if tanque else ["Morellonomicon"] if ap_build else ["Chempunk Chainsword", "Mortal Reminder"]
 
     item = porque = None
     # 1) botas
@@ -1102,11 +1132,25 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     # 2b) primeiro item: pra ganhar (ou segurar) a lane contra o rival
     if not item and lane and rnome:
         if situacao == "atras" and r_ap is not None:
-            item = melhor(LISTA_MR if r_ap else LISTA_AR)
+            item = melhor(LISTA_MR if r_ap else LISTA_AR, "FlatSpellBlockMod" if r_ap else "FlatArmorMod")
             if item:
                 porque = f"{rnome} tá te matando. Defesa contra o dano {'mágico' if r_ap else 'físico'} dele antes de tudo."
         if not item:
             item, porque = _primeiro_item(campeao, rnome, tenho, nucleo)
+    # 2c) foco no rival depois do primeiro item: o que ganha dele e combina com a sua build, sem olhar o time deles
+    if not item and foco_lane:
+        if situacao == "atras" and r_ap is not None:
+            item = melhor(LISTA_MR if r_ap else LISTA_AR, "FlatSpellBlockMod" if r_ap else "FlatArmorMod")
+            if item:
+                porque = f"{rnome} ainda tá na sua frente. Defesa de {_NOME_ESTILO[estilo]} contra o dano {'mágico' if r_ap else 'físico'} dele."
+        if not item:
+            contra = [i for i, _, _ in itens_contra(campeao, rnome, 5) if i not in tenho and (it.get(i) or {}).get("lendario")]
+            cand = list(dict.fromkeys(contra + [i for i in nucleo if i not in tenho]))
+            cand = [i for i in cand if _estilo_item(i) in (estilo, None)] or cand
+            if cand:
+                item = max(cand, key=lambda i: nota(i) + (1.0 if i in contra else 0) - 0.1 * cand.index(i))
+                porque = (f"Foco em {rnome}: mais um item de {_NOME_ESTILO[estilo]} pra continuar ganhando a troca"
+                          + (", e é dos que mais ganham contra ele." if item in contra else "."))
     # 3) anticura (amassando, só se quem cura tá forte)
     curam_ok = [a["campeao"] for a in ameacas if a["cura"] and (not amassando or a in perigosos)]
     if not item and len(curam_ok) >= 2 and not nomes_en & ANTICURA and (n_lend >= 1 or tempo >= 900):
@@ -1115,14 +1159,14 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
         porque = f"{' e '.join(curam[:2])} curam muito. Sem anticura, as lutas longas são deles."
     # 4) na frente: o problema é o mais forte deles; atrás: aguentar o rival
     if not item and n_lend >= 1 and situacao == "frente" and pior["campeao"] != rnome and pior in perigosos:
-        item = melhor(LISTA_MR if pior["magico"] else LISTA_AR)
+        item = melhor(LISTA_MR if pior["magico"] else LISTA_AR, "FlatSpellBlockMod" if pior["magico"] else "FlatArmorMod")
         if item:
             porque = (f"Sua lane tá ganha. Agora quem pode virar o jogo é {pior['campeao']} "
                       f"({pior['abates']}/{pior['mortes']}), com dano {'mágico' if pior['magico'] else 'físico'}. "
                       f"Esse item segura esse dano nas lutas.")
     if not item and situacao == "atras" and rival:
         r_ap = _dano_de(rival)[0] >= _dano_de(rival)[1]
-        item = melhor(LISTA_MR if r_ap else LISTA_AR)
+        item = melhor(LISTA_MR if r_ap else LISTA_AR, "FlatSpellBlockMod" if r_ap else "FlatArmorMod")
         if item:
             porque = f"{rival['campeao']} tá te matando. Defesa contra o dano {'mágico' if r_ap else 'físico'} dele antes de tudo."
     # 5) equilibra as suas defesas com o dano deles
@@ -1130,20 +1174,20 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
         share_ap = share_def
         ar, mr = _defesas(tenho)
         if share_ap >= 0.45 and mr < 0.6 * ar and ar >= 800:
-            item = melhor(LISTA_MR)
+            item = melhor(LISTA_MR, "FlatSpellBlockMod")
             porque = (f"Você já tem {ar} de ouro em armadura e só {mr} em resistência mágica, "
                       f"mas {share_ap:.0%} do dano deles é mágico.")
         elif share_ap <= 0.55 and ar < 0.6 * mr and mr >= 800:
-            item = melhor(LISTA_AR)
+            item = melhor(LISTA_AR, "FlatArmorMod")
             porque = (f"Você já tem {mr} de ouro em resistência mágica e só {ar} em armadura, "
                       f"mas {1 - share_ap:.0%} do dano deles é físico.")
     share_ap = share_def
     forte = defender and (n_lend >= 1 or share_ap >= 0.7 or share_ap <= 0.3)
     if not item and forte and share_ap >= 0.6:
-        item = melhor(LISTA_MR)
+        item = melhor(LISTA_MR, "FlatSpellBlockMod")
         porque = f"{share_ap:.0%} do dano deles é mágico" + (f", e {pior['campeao']} é quem mais bate." if pior["magico"] else ".")
     if not item and forte and share_ap <= 0.4:
-        item = melhor(LISTA_AR)
+        item = melhor(LISTA_AR, "FlatArmorMod")
         porque = f"{1 - share_ap:.0%} do dano deles é físico" + (" e tem crítico: Randuin corta esse dano." if critam >= 2 and tanque else ".")
     # 6) núcleo da build: entre os próximos da lista, o que mais combina com o que você já tem e com a sua runa
     if not item:
@@ -1165,8 +1209,13 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
             porque = (f"Fecha primeiro o item principal. Depois vem defesa contra dano {tipo} "
                       f"({max(share_ap, 1 - share_ap):.0%} do dano deles)." + extra)
     if not item:
-        item = melhor(["Warmog's Armor", "Jak'Sho, The Protean"] if tanque else ["Sterak's Gage", "Guardian Angel"])
+        item = melhor(["Warmog's Armor", "Jak'Sho, The Protean"] if tanque else
+                      ["Zhonya's Hourglass", "Banshee's Veil"] if ap_build else ["Sterak's Gage", "Guardian Angel"])
         porque = "Build principal fechada. Mais vida pra durar nas lutas."
+    if item and porque and n_lend >= 1:
+        mot = nota_sinergia(campeao, item, list(tenho), ks, estilo)[1]
+        if mot and mot[0] not in porque:
+            porque += " " + mot[0]
 
     # outras opções que também fazem sentido agora, com números
     candidatos = [i for i in dict.fromkeys(nucleo + [_iid(n) for n in
@@ -1175,7 +1224,7 @@ def analise_ao_vivo(campeao, jogo, rival_nome=None):
     opcoes = sorted(candidatos, key=lambda i: -(wr(i) or 0))[:3]
 
     combina = sinergias(campeao, list(tenho) + ([item] if item else []), ks, 3, excluir={item} | set(opcoes))
-    base = {"share_ap": share_time, "amassando": amassando, "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
+    base = {"share_ap": share_time, "amassando": amassando, "estilo": estilo, "foco": "lane" if (lane or foco_lane) else "time", "combina": combina, "keystone": ks, "ameacas": ameacas, "pior": pior, "situacao": situacao, "texto_situacao": texto_sit,
             "opcoes": opcoes, "numeros": stats_item(campeao, item, rnome) if item else None}
     if not item:
         return {**base, "item": None, "porque": "Build completa.", "agora": None, "dica_ouro": ""}

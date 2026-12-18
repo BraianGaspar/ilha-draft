@@ -88,6 +88,7 @@ Onde vai cada coisa:
 - **Cartão** (`_secao(titulo, meta=…, col=…)`): fundo `card`, borda de 1 px `borda`, título pequeno em maiúsculas (`mut`) e, à direita, um detalhe opcional (`meta`: "58 jogos de Poppy", "1 de 20"). Um assunto por cartão. É o bloco básico de toda tela; `cartao=False` dá um bloco sem fundo.
 - **Bloco** (`_caixa`): fundo `tile`, sem borda, dentro do cartão. Para o que se lê junto (número + legenda, ban, anotação, o que dá pra comprar agora).
 - **Abas** (`_desenhar_abas`): texto simples, a ativa em `txt` com sublinhado dourado de 2 px; as outras em `mut`. Draft: Pick, Runas, Itens, Lane. Partida: Agora, Itens, Lane.
+- **Seletor de opções** (`_segmentado`): botões lado a lado dentro de uma borda `borda` de 1 px; o aceso em `tile2` com texto `txt` em negrito, os outros no fundo do cartão em `mut`. Uma linha `mut` 8 px embaixo diz o que a opção escolhida faz. Usado no "Pensando em" da aba Agora.
 - **Botão** (`Botao`): fundo liso (dourado no principal) com texto escuro `#14110a`, clareia 15% ao passar o mouse. Sem borda, sem sombra.
 - **Link de ação**: texto em `link`, mão no cursor. Para ações secundárias.
 - **Ícone** (`_icone`): caixa de tamanho fixo para alinhar ícones de tamanhos diferentes; sem imagem, mostra a inicial em `mut` sobre `sup2`. Borda colorida de 2 px só para marcar estado (ex.: item que você já tem).
